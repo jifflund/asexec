@@ -33,14 +33,14 @@ from .access import Access, AgentCode, https, issue
 from .actions import SCHEMAS
 from .background import ANSWER_SECONDS, RETRY_SECONDS, SLOW, DocWatcher, Jobs
 from .board import Board, doc_id, fictional_name, lookup, same_request
-from .screens import Screen, brief_event, brief_run, screen, signing_packet
+from .screens import Screen, audit, brief_event, brief_run, screen, signing_packet
 from .sign import sign
 
 MAX_BODY = 180000
 ACTIONS = frozenset(
     """snapshot addPlan updateSource document extract revise add edit comment delete withdrawDelete
 request publish report result decide verifyPre beginPost verifyPost upload approveKey
-editPerson replaceKey removeKey deletePerson deleteEvidence updatePlan archive
+editPerson replaceKey removeKey deletePerson deleteEvidence rename updatePlan archive
 restore editComment deleteComment""".split()
 )
 
@@ -177,27 +177,19 @@ class Gateway:
             if kind == "upload":
                 data.update(enroll=True, revision=0)
         try:
-            result = self.board.execute(
-                data, person.account, admin=admin, channel=channel, via=person.via
+            return self.board.execute(
+                data,
+                person.account,
+                admin=admin,
+                channel=channel,
+                via=person.via,
+                holds=self.key_file,
             )
         except RuleError:
             if made:  # Refused, so nobody can ever use this key.
                 made.unlink()
                 Path(f"{made}.pub").unlink()
             raise
-        keyid = data["file"]["keyid"] if data.get("file") else data.get("keyid")
-        people = self.board.view(person.account)["people"]
-        added = next((p for p in people if p["keyid"] == keyid and p["status"] == "Pending"), None)
-        if added and self.key_file(keyid):
-            ready = {k: added[k] for k in ("name", "title", "status", "revision", "keyid")}
-            ready.update(
-                kind="approveKey",
-                operationId=data["operationId"] + "-ready",
-                operator=person.name,
-                confirmedId=keyid,
-            )
-            self.board.execute(ready, person.account, admin=True, channel=channel, via=person.via)
-        return result
 
     def sign_here(self, person, action, channel):
         """Sign one reviewed request with the key on this computer, after a click in the browser.
@@ -302,7 +294,7 @@ class Gateway:
                 self.docs is None or doc in self.docs,
                 "Use a saved plan or authorize this Doc on the host.",
             )
-        if action["kind"] in ("snapshot", "document", "updatePlan", "restore"):
+        if action["kind"] in ("snapshot", "document", "rename", "restore"):
             runs = self.board.view(person.account)["runs"]
             title = action.get("title") or next(
                 (r["title"] for r in runs if r["id"] == action.get("run")), None
@@ -381,14 +373,14 @@ class Gateway:
                 if name == "get_signing_packet":
                     return signing_packet(view, person.name, **params)
                 if name == "export_audit":
+                    if params["run"]:
+                        lookup(view["runs"], params["run"])
+                    entries = audit(view, params["run"])
+                    start, end = params["offset"], params["offset"] + params["limit"]
                     return dict(
-                        revision=view["revision"],
-                        activity=view["activity"],
-                        directoryHistory=view["directoryHistory"],
-                        runs=[
-                            dict(id=r["id"], title=r["title"], events=r["events"])
-                            for r in view["runs"]
-                        ],
+                        total=len(entries),
+                        entries=entries[start:end],
+                        nextOffset=end if end < len(entries) else None,
                     )
                 if name == "list_experiments":
                     return {
@@ -621,9 +613,14 @@ class Gateway:
             )
 
         @mcp.tool()
-        async def export_audit(ctx: Context) -> dict[str, Any]:
-            """Download the full workspace activity, directory and experiment event histories."""
-            return await read(ctx, "export_audit")
+        async def export_audit(
+            ctx: Context, run: str | None = None, offset: int = 0, limit: int = 100
+        ) -> dict[str, Any]:
+            """Everything anyone did, oldest first: who, when, from where, why and the exact old
+            and new value of each change. Covers promises, signatures, evidence, comments, people,
+            keys, switches and refused attempts, or only those of one experiment with run.
+            Clicks and reads are left out. Repeat with nextOffset until it is null."""
+            return await read(ctx, "export_audit", run=run, offset=offset, limit=limit)
 
         def register(name, kinds, description):
             schema = SCHEMAS[name]
@@ -765,6 +762,11 @@ class Gateway:
                 headers=self.headers,
             )
 
+        @mcp.custom_route("/audit", methods=["GET"])
+        async def export(request):
+            view = await to_thread.run_sync(self.board.view)
+            return JSONResponse(audit(view), headers=self.headers)
+
         @mcp.custom_route("/board", methods=["GET", "POST"])
         async def board(request):
             try:
@@ -903,7 +905,7 @@ TOOLS = {
         "Remove evidence and its signatures for id with a reason. History stays intact.",
     ),
     "manage_experiment": (
-        ("updateSource", "updatePlan", "archive", "restore", "publish"),
+        ("rename", "updateSource", "updatePlan", "archive", "restore", "publish"),
         "Promises follow a linked Google Doc automatically about a minute after the last edit. "
         "To update at once use updateSource with url and operationId only. "
         "For pasted text use updatePlan with previousPlan (old plan hash), revision, source and "
@@ -911,8 +913,8 @@ TOOLS = {
         "several experiments use the source, add run, the experiment ID. "
         "updateSource replaces promises for review. If the Doc is unchanged and the "
         "user wants the promises written again, add redraft=true. Ask first if any are signed. "
-        "To rename an experiment made from pasted text use updatePlan with run, revision, title "
-        "and reason. This clears its signatures and evidence. One from a Doc keeps its name. "
+        "To rename an experiment use rename with run, revision and title. Its signatures and "
+        "evidence stay. "
         "To delete an experiment use archive with run, revision and reason. It moves to Deleted, "
         "its record is kept, and restore brings it "
         "back. Deleted experiments are listed by get_screen with screen=archive. publish appends "
@@ -948,9 +950,10 @@ TOOLS = {
     "delete_promise": (
         ("delete", "withdrawDelete"),
         (
-            "Ask for a deletion with id, role (the signer who approves it) and reason, or "
-            "withdraw by id. Approval requires a signature. If no signer has a key, leave out "
-            "role and the promise is deleted at once."
+            "Delete with id and reason. If nobody signed the promise it is deleted at once. "
+            "Otherwise everyone who signed it must approve with a signature (get_signing_packet "
+            "with kind=delete). Until then it stays, and deletion.waiting names who is left. "
+            "withdrawDelete takes the request back by id."
         ),
     ),
     "comment": (
@@ -999,7 +1002,10 @@ TOOLS = {
             "title only. AsExec makes their signing key there and they can sign at once. For "
             "other actions use the current name, title, revision, status and keyid. removeKey "
             "revokes a key someone else may have: its signatures stop counting everywhere, also "
-            "in recorded runs. replaceKey gives a new key and keeps recorded runs. On a shared "
+            "in recorded runs. It also takes the keyid of a replaced key, alone: list_people shows "
+            "those under history, and get_screen directoryHistory those of people who left. Ask "
+            "the user first, and name the recorded runs it breaks. "
+            "replaceKey gives a new key and keeps recorded runs. On a shared "
             "gateway, upload also needs file with the public JSON and enroll=true, then "
             "approveKey with confirmedId."
         ),

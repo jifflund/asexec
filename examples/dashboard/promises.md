@@ -27,10 +27,13 @@ record. If the promise could be broken and the record would still look right, na
 show, such as the result, the comparison, the decision or who accepted. Take that from this promise.
 Never ask for another record, or for a detail the plan does not need. If the whole duty applies only
 when something happens, end with what to write down if it never did, in plain words, such as "or
-that no alarm rang". Without that, nobody can finish the promise after a good run. If the plan asks
-for no record, say what the signer must write down, such as the decision and its reason, or what was
-done and the result. Ask for no document then. Never write "Signed result" or any other phrase that
-leaves the reader guessing. Keep "By approval" for an Approval.
+that no alarm rang". Without that, nobody can finish the promise after a good run. If only part of
+the duty depends on something, say in the proof when that part is needed, such as "the new label if
+the recipe changed". Never write "any new label" or "the new label if one was made". Someone who
+skipped it would still look finished. If the plan asks for no record, say what the signer must write
+down, such as the decision and its reason, or what was done and the result. Ask for no document
+then. Never write "Signed result" or any other phrase that leaves the reader guessing. Keep "By
+approval" for an Approval.
 
 when: The deadline in one short line. Give a first time and any repeat. For After run, say when
 to act and when the record is due. If the plan asks for no record, say only when to act. Call the same moment by the same name in every promise.

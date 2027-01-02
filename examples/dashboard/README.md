@@ -164,9 +164,11 @@ These checks cover the register. People must check the underlying facts.
 
 ### Fictional people
 
-A new workspace has ten role-based fictional profiles, including Fake CEO,
-Fake CTO and Fake Safety Reviewer. The Playbook roles have distinct keys. They use the same controls as everyone else. Their Ed25519
-keys are generated in the private workspace under `fake-signers`.
+A new practice workspace starts with one fictional person for each role in a team: Fake CEO,
+Fake CTO, Fake Experiment Lead, Fake Safety Reviewer, Fake Infrastructure Lead, Fake Run Owner
+and Fake Backup Run Owner. AsExec never adds anyone else on its own, even if a plan names them.
+Fictional people use the same controls as everyone else. Their Ed25519 keys are generated in the
+private workspace under `fake-signers`.
 Choosing a fake person lets the agent sign an individually confirmed request
 with that profile's key. Anyone with workspace access can do this. These
 signatures cannot establish a human identity. Replacing a fake key requires
@@ -232,8 +234,10 @@ requires fresh administrator approval.
 | Corrected name | Promises follow the new name and are signed again | Keep the old name and signatures |
 | New key, or person deleted | That person's signatures are needed again | Signatures stay |
 | Key revoked | That person's signatures no longer count | What was signed with that key no longer counts, so the run is not complete. What an Administrator signed for them stays |
+| Old key revoked | Nothing changes. Their current key keeps working | The same as for a revoked key |
 
-Revoke a key only if someone else may have used it. Otherwise replace it.
+Revoke a key only if someone else may have used it. Otherwise replace it. If a key you already
+replaced turns out to be stolen, open the person, then **Advanced · old keys → Revoke old key**.
 
 If a signer leaves or loses their key after the run but before they sign their evidence, the blue button says
 **Sign for** that person. An Administrator signs with their own key and the run can finish.
@@ -242,16 +246,26 @@ Deleting a profile does not erase the private key on the signer's device.
 
 ### Changes and history
 
-Open a row to add a comment, inspect every field or request deletion. Give
-a reason and choose an assigned signer. The row remains visible and blocks
-completion until the requester withdraws or the reviewer signs a decision.
-If none of its signers has a key yet, the promise is deleted at once.
+Open a row to add a comment, inspect every field or delete the promise.
+Give a reason. What happens next depends on who signed it:
+
+- **Nobody signed it.** With Admin on, it is deleted at once. With Admin off, its signers approve first.
+- **Someone signed it, even before an edit.** Everyone who signed must approve the deletion.
+  Nobody else is asked, also not someone who has declined the promise since or was taken off it.
+  Until then it stays and blocks completion. One decline keeps it. Whoever asked can withdraw the
+  request.
+
+If none of those people has a key, nobody could approve, so it is deleted at once.
 A deleted promise stays listed below the table. Changing a promise clears the
 signatures and evidence of that promise only. Corrected evidence clears
 that row's evidence signatures. A comment changes no approvals.
 Declining asks why, so the next person knows what to fix.
 
-Use **Experiment history** to filter events or export the complete experiment JSON.
+On the team gateway **Plan → Rename** gives an experiment another name, also after the run.
+Signatures and evidence stay, and history keeps the old name.
+
+Use **Experiment history** to filter events. **Export audit** saves every action once, with who,
+when, where, why and the exact old and new text. Clicks are left out and stay in the database.
 **Edited & deleted** shows each change, its reason, who made it and when. The record contains signer
 decisions, requests and timestamps. The workspace owner can change local files.
 Use access controls, backups and a separate append-only archive for independent
@@ -276,7 +290,7 @@ Canceling leaves the old register intact. The previous register stays in
 
 ## Storage and audit
 
-**Workspace activity** searches and exports actions across experiments. Each managed
+**Workspace activity** searches actions across experiments and exports the audit of all of them. Each managed
 change saves server UTC time, account, operator, channel and action together
 with the new state. Approval to request signatures and each signed decision
 are separate events. Open Experiment history to read who did what, when and why, with the
@@ -370,7 +384,7 @@ review at each acceptance or decision.
 | result | id, outcome (fulfilled, violated, blocked or not verified), note, and reason for corrections |
 | beginPost | reference and finished (ISO 8601 timestamp with time zone) |
 | add, edit | text, names separated by commas, phase of approval, before or post, need, clauses separated by spaces, plus id and reason for edits |
-| delete | id, reason and role (the signer who must approve it, if one has a key) |
+| delete | id and reason |
 | withdrawDelete | id |
 | comment | id, note |
 

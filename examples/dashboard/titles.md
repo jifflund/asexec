@@ -26,7 +26,7 @@ triggers that change the action, or titles that imply the task is already done.
 Do not rewrite equally clear synonyms on successive reviews.
 
 The signer directory controls the display names. Use each supplied role name
-exactly, including the Fake prefix. Keep Playbook roles distinct. Never invent a personal name,
+exactly, including the Fake prefix. Never invent a personal name,
 shorten a name or infer one from a job title. Use role labels for unnamed
 backups. Keep the title and the full promise about the same action, object,
 trigger and scope. If a title says to stop or withhold approval, the details

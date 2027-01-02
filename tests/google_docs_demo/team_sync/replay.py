@@ -114,6 +114,7 @@ async def client(name):
                         "get_experiment",
                         "get_screen",
                         "get_promise",
+                        "export_audit",
                     },
                     "Observer cannot edit",
                 )
@@ -160,14 +161,18 @@ def validate_packet(d, pid, name, kind):
             same(d["runRecord"]["reference"], reference, "run reference")
 
 
-async def history():
+async def pages(tool, field, **kwargs):
     result = []
     while True:
-        part = await read("get_history", run=rid, offset=len(result), limit=100, details=True)
-        result.extend(part["events"])
+        part = await read(tool, run=rid, offset=len(result), limit=100, **kwargs)
+        result.extend(part[field])
         if len(result) == part["total"]:
             return result
-        check(part["events"], "Truncated history")
+        check(part[field], "Truncated " + field)
+
+
+async def history():
+    return await pages("get_history", "events", details=True)
 
 
 async def screen(name, **kwargs):
@@ -705,12 +710,11 @@ async def finish():
         await p.click("#download")
     await (await info.value).save_as(out / "audit.json")
     audit = json.loads((out / "audit.json").read_text())
-    same(audit["events"], await history(), "exported audit vs MCP")
-    same(audit["rows"], current["rows"], "exported rows vs MCP")
+    same(audit["entries"], await pages("export_audit", "entries"), "exported audit vs MCP")
     with (out / "signatures.csv").open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["Promise", "Signer", "Type", "UTC", "Account", "Channel"])
-        for e in audit["events"]:
+        for e in await history():
             if e["kind"] == "decision":
                 w.writerow(
                     [

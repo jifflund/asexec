@@ -2,11 +2,12 @@
 
 import difflib
 import json
+import re
 from typing import Literal
 
 from examples.google_docs_demo.policy import require
 
-from .board import administrator_packet, lookup
+from .board import PEOPLE, administrator_packet, lookup
 
 Screen = Literal[
     "experiments",
@@ -31,7 +32,7 @@ FACTS = dict(
 ) | dict(note="evidence")
 SHOWN = (
     *("seq", "at", "actor", "identitySource", "channel", "kind", "message", "reason", "id", "ids"),
-    *("forSigner", "note", "previousNote", "commentSeq", "title", "previousTitle"),
+    *("forSigner", "note", "previousNote", "commentSeq", "title", "previousTitle", "document"),
 )
 
 
@@ -56,7 +57,7 @@ def promises(e, side):
     )
 
 
-def plan_lines(was, now):
+def plan_lines(was, now, whole=False):
     """The plan lines someone added or removed. Long rewrites are cut, and say so."""
     found = dict(removed=[], added=[])
     changed = difflib.unified_diff(was.splitlines(), now.splitlines(), n=0, lineterm="")
@@ -64,26 +65,94 @@ def plan_lines(was, now):
         if line[0] in "-+" and line[1:].strip():
             found["added" if line[0] == "+" else "removed"].append(line[1:].strip())
     return {
-        k: v[:20] + ([f"and {len(v) - 20} more lines"] if len(v) > 20 else [])
+        k: v if whole or len(v) <= 20 else [*v[:20], f"and {len(v) - 20} more lines"]
         for k, v in found.items()
     }
 
 
-def brief_event(e):
+def differences(was, now):
+    return {k: dict(was=was.get(k), now=now[k]) for k in now if was.get(k) != now[k]}
+
+
+def brief_event(e, whole=False):
     """Who did what, when, from where and why, and what changed. Agents read many at once."""
     kept = {k: e[k] for k in SHOWN if e.get(k) not in (None, "", [])}
     if e.get("kind") == "beginPost":
         kept["runRecord"] = e.get("runRecord")
     if e.get("source") and e.get("previousSource") and e["source"] != e["previousSource"]:
-        kept["planText"] = plan_lines(e["previousSource"], e["source"])
+        kept["planText"] = plan_lines(e["previousSource"], e["source"], whole)
     before, after = promises(e, "before"), promises(e, "after")
     changed = {}
     for pid in dict.fromkeys([*before, *after]):
-        was, now = facts(before.get(pid)), facts(after.get(pid))
-        fields = {k: dict(was=was[k], now=now[k]) for k in was if was[k] != now[k]}
+        fields = differences(facts(before.get(pid)), facts(after.get(pid)))
         if fields:
             changed[pid] = fields
+    for item in e.get("items", ()) if e.get("kind") == "wording" else ():
+        was = e["previousTitles"].get(item["id"])
+        changed[item["id"]] = differences(dict(title=was), dict(title=item["title"]))
     return kept | (dict(changed=changed) if changed else {})
+
+
+# Saved at the same moment as the signature or request they belong to.
+BESIDE = dict(decide="decision", approval="request")
+
+
+def who(e):
+    """Who did it and how, in every entry of the audit."""
+    shown = ("at", "actor", "administrator", "automatic", "identitySource", "channel")
+    return {k: e[k] for k in shown if e.get(k)}
+
+
+def audit(view, run=None):
+    """Every action once, oldest first: who, when, from where, why and exactly what changed.
+
+    Clicks and reads changed nothing. A save repeats nothing: its check joins the signature or
+    request it came with, and a change to a person lists the experiments it reached."""
+    entries, people = [], {}
+    for e in view["directoryHistory"]:
+        kind = e["action"]
+        now = {k: e.get(k) for k in ("name", "title", "status", "keyid")}
+        if e.get("old"):  # It changed only the key. The name is what the person has now.
+            now = dict(status=e["status"])
+        was = (e.get("change") or {}).get("before") or ({} if kind == "upload" else now)
+        entry = who(e) | dict(kind=kind, person=e["name"], keyid=e["keyid"])
+        entry["message"] = e.get("message") or f"{PEOPLE.get(kind, kind)} {e['name']}"
+        if changed := differences(was, now):
+            entry["changed"] = changed
+        people[e["at"], e["actor"], kind] = entry
+        entries.append(entry)
+    for r in view["runs"]:
+        where = dict(experiment=r["title"], run=r["id"])
+        saved = {}
+        for e in sorted(r["events"], key=lambda e: e.get("kind") in BESIDE):
+            at, actor, kind = (e.get(k) for k in ("at", "actor", "kind"))
+            brief = where | who(e) | brief_event(e, whole=True)
+            if e.get("signerKey"):
+                brief["signerKey"] = e["signerKey"]
+            main = saved.get((at, actor, BESIDE.get(kind)))
+            if main:
+                if "changed" in brief:
+                    main["changed"] = brief["changed"]
+                continue
+            person = people.get((at, actor, kind))
+            if person:
+                person.setdefault("experiments", []).append(r["title"])
+                person.setdefault("runs", []).append(r["id"])
+                if "changed" not in brief:
+                    continue
+            saved[at, actor, kind] = brief
+            entries.append(brief)
+    titles = {r["id"]: r["title"] for r in view["runs"]}
+    for e in view["activity"]:
+        acts = e["action"] == "activity" and re.match(r"(Switched|Turned) ", e["message"])
+        if acts or (e.get("failed") and e["action"] != "activity"):
+            where = dict(experiment=titles[e["run"]], run=e["run"]) if e.get("run") else {}
+            said = dict(message=e["message"])
+            if e.get("failed"):
+                said["reason"] = e.get("reason") or e["error"]
+            entries.append(where | who(e) | dict(kind=e["action"]) | said)
+    found = [e for e in entries if run in (None, e.get("run"), *e.get("runs", ()))]
+    return sorted(found, key=lambda e: e.get("at") or "")
 
 
 def brief_run(run):

@@ -133,7 +133,7 @@ async function sync(request, env) {
   }
   return respond({ jobs: results, revision: prev.revision });
 }
-async function board(env, actor, result) {
+async function board(env, actor, result, audit) {
   const { results } = await env.DB.prepare(
     "SELECT value FROM workflow_sync WHERE id LIKE 'part%' ORDER BY id",
   ).all();
@@ -143,6 +143,8 @@ async function board(env, actor, result) {
   const view = await new Response(
     new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip")),
   ).json();
+  if (audit) return respond(view.audit);
+  delete view.audit;
   for (const p of view.people) p.mine = p.owner === actor;
   if (result) {
     delete view.activity;
@@ -167,6 +169,7 @@ export default {
           headers: { ...headers, "Content-Type": "text/html; charset=UTF-8" },
         });
       if (path === "/board") return board(env, actor);
+      if (path === "/audit") return board(env, actor, null, true);
       if (path === "/job") {
         const query = env.DB.prepare(
           "SELECT result,action FROM workflow_jobs WHERE id=? AND actor=?",

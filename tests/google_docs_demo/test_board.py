@@ -21,7 +21,7 @@ def proposal(name):
         covered_edits=[],
         promises=[
             dict(
-                id=f"P{i}",
+                id=f"draft-promise-{i}",
                 commitment=f"{name} must {duty}.",
                 title=duty.capitalize(),
                 when="Before the run.",
@@ -160,7 +160,7 @@ def test_team_and_receipts(case):
         t.do("beginPost", reference="Run 90", finished="2000-01-01T00:00:00Z")
     t.do("beginPost", reference="Run 90", finished=board.timestamp())
     with pytest.raises(ValueError):
-        t.do("delete", id="P2", role=t.person, reason="Do not delete")
+        t.do("delete", id="P2", reason="Do not delete")
     t.do("result", id="P3", note="Run 90 anomaly count 0", outcome="fulfilled")
     t.ask("post")
     t.do("decide", decisions=[t.decision("P3", "evidence")])
@@ -282,7 +282,7 @@ def test_signed_deletion_and_history(case):
     t = case
     t.approve()
     for choice in ("withdraw", "decline", "approve"):
-        t.do("delete", id="P2", role=t.person, reason="Duplicate")
+        t.do("delete", id="P2", reason="Duplicate")
         assert not t.r["promisesSigned"]
         if choice == "withdraw":
             t.do("withdrawDelete", id="P2")
@@ -308,7 +308,7 @@ def test_the_history_speaks_plainly(case):
     who = t.person
     t.do("add", text="Check the bell.", phase="before", names=who, need="Bell log")
     t.do("comment", id="P4", note="Which bell?")
-    t.do("delete", id="P4", role=who, reason="Not in the plan")
+    t.do("delete", id="P4", reason="Not in the plan")
     t.do("decide", decisions=[t.decision("P4", "delete")])
     for note in ("Alarm rang 3 s after the smoke.", "Alarm rang 4 s after the smoke."):
         t.do("result", id="P2", note=note, outcome="fulfilled", reason="Measured")
@@ -328,7 +328,7 @@ def test_the_history_speaks_plainly(case):
     assert asked[0]["message"].startswith("Asked for promise signatures · ")
     activity = [e["message"] for e in t.app.view()["activity"]]
     assert f"Added {who}" in activity and f"Approved the key of {who}" in activity
-    assert activity[-1] == "Refused · edit a promise"
+    assert activity[-1] == "Refused · edit a promise · P2"
 
 
 def test_a_promise_nobody_can_sign_can_be_deleted(case):
@@ -344,9 +344,9 @@ def test_a_promise_nobody_can_sign_can_be_deleted(case):
     gone = t.r["history"][-1]
     assert (gone["id"], gone["actor"], gone["reason"]) == ("P4", t.actor, "Imported by mistake")
     assert t.r["events"][-1]["message"] == "Deleted promise · P4"
-    # With a signer who has a key, that person still decides.
-    with pytest.raises(policy.RuleError, match="signers to approve"):
-        t.do("delete", id="P3", reason="Duplicate")
+    # Someone signed this one, so that person decides.
+    t.do("delete", id="P3", reason="Duplicate")
+    assert t.r["rows"][-1]["deletion"]["waiting"] == [t.person]
 
 
 def test_a_withdrawn_deletion_leaves_the_run_ready(case):
@@ -355,7 +355,7 @@ def test_a_withdrawn_deletion_leaves_the_run_ready(case):
     t.do("result", id="P2", note="Alarm reached 92 dB", outcome="fulfilled")
     t.do("decide", decisions=[t.decision("P2", "evidence")])
     assert t.r["pre"] and t.r["readyCheck"]
-    t.do("delete", id="P3", role=t.person, reason="Duplicate")
+    t.do("delete", id="P3", reason="Duplicate")
     assert not t.r["pre"]
     t.do("withdrawDelete", id="P3")
     assert t.r["pre"] and t.r["readyCheck"]
@@ -376,7 +376,7 @@ def test_a_refusal_says_who_when_and_why(case):
     with pytest.raises(policy.RuleError):
         t.do("edit", id="P2", reason="Same", text=t.r["rows"][1]["text"])
     last = t.app.view()["activity"][-1]
-    assert last["message"] == "Refused · edit a promise"
+    assert last["message"] == "Refused · edit a promise · P2"
     assert last["reason"] == "Change the promise first."
 
 
@@ -398,7 +398,7 @@ def test_edits_and_deletions_name_who_and_what(case):
     same = dict(id="P2", text=p["text"], phase=p["phase"], need=p["need"])
     t.do("edit", **same, names=f"{t.person}, Fake CEO", reason="Two people check.")
     t.do("edit", **same, names=f"{t.person}, Fake CEO", title="Check the bell", reason="Clearer.")
-    t.do("delete", id="P2", role=t.person, reason="Not in the plan.")
+    t.do("delete", id="P2", reason="Not in the plan.")
     t.do("decide", decisions=[t.decision("P2", "delete")])
     signer, title, gone = t.r["history"]
     # Every list shows the same moment for the same change.
@@ -539,7 +539,7 @@ def test_only_the_very_same_thing_stops_a_save(case):
     late(seen, "edit", id="P2", reason="Clearer.", text="Check the alarm twice.")
 
     # A pending deletion holds up only its own promise.
-    t.do("delete", id="P3", role=t.person, reason="Duplicate")
+    t.do("delete", id="P3", reason="Duplicate")
     with pytest.raises(ValueError, match="Someone asked to delete P3. Approve, decline or"):
         t.do("edit", id="P3", reason="Clearer.", text="Report it.")
     t.do("edit", id="P2", reason="Clearer.", text="Check the alarm three times.")
@@ -750,20 +750,23 @@ def test_a_merged_promise_leaves_no_gap_in_the_numbers(monkeypatch):
     def merge(prompt, job, schema):
         verdict = model_response(prompt, job, schema)
         if schema is board.DashboardRevision and len(job["candidate"]["promises"]) == 3:
-            verdict.unchanged, verdict.remove = False, ["P2"]
-            verdict.issues = ["P3 (C3) has no deadline.", "P2 covers the alarm."]
+            verdict.unchanged, verdict.remove = False, ["draft-promise-2"]
+            verdict.issues = [
+                "draft-promise-3 (C3) has no deadline.",
+                "“Draft-promise-2” covers the P3 alarm in plan-draft-2.pdf.",
+            ]
         return verdict
 
     monkeypatch.setattr(policy, "ask", merge)
-    result, receipt = board.reviewed_proposal("C1 Morgan Tester\nC3 Report anomalies")
+    # Also when the plan has P labels or drafts of its own. Those stay as they are.
+    result, receipt = board.reviewed_proposal("C1 Morgan Tester\nC3 Report P3 anomalies")
     assert [(p["id"], p["clauses"]) for p in result["promises"]] == [("P1", ["C1"]), ("P2", ["C3"])]
     # The notes follow. One about the removed promise must not point at another.
-    assert result["issues"] == ["P2 (C3) has no deadline.", "a merged promise covers the alarm."]
+    assert result["issues"] == [
+        "P2 (C3) has no deadline.",
+        "“a merged promise” covers the P3 alarm in plan-draft-2.pdf.",
+    ]
     assert receipt["output"] == policy.digest(result)
-    # Here P3 is the plan's own word, so nothing is renumbered.
-    result, _ = board.reviewed_proposal("C1 Morgan Tester\nC3 Report P3 anomalies")
-    assert [p["id"] for p in result["promises"]] == ["P1", "P3"]
-    assert result["issues"][0] == "P3 (C3) has no deadline."
 
 
 def test_unauthorized_relay_job(case):
@@ -816,6 +819,19 @@ def test_directory_revocation_and_history(case):
 
 def test_fictional_profiles_are_workspace_local(case):
     t = case
+    # One person for each role in the team, and nobody unasked. Real people are never included.
+    assert [p["name"] for p in t.app.view()["demoPeople"]] == [
+        "Fake CEO",
+        "Fake CTO",
+        "Fake Experiment Lead",
+        "Fake Safety Reviewer",
+        "Fake Infrastructure Lead",
+        "Fake Run Owner",
+        "Fake Backup Run Owner",
+    ]
+    assert not t.app.view()["people"]
+    for left in ("Fake Partner Representative", "Fake Playbook Safety Reviewer"):
+        assert board.fictional_name(left)  # Still fake in an older register.
     profile = t.app.view()["demoPeople"][0]
     fields = {k: profile[k] for k in ("keyid", "revision", "status")}
     t.do("editPerson", name="Pat II", title="Engineering", **fields)
@@ -1042,7 +1058,7 @@ def test_admin_requires_owner_and_explicit_role(case):
                 decisions=[dict(t.decision("P1"), signature="00" * 64)],
             )
         )
-    t.do("delete", id="P1", role=t.person, reason="Duplicate")
+    t.do("delete", id="P1", reason="Duplicate")
     admin(dict(kind="withdrawDelete", run=t.rid, revision=t.r["revision"], id="P1"))
     assert not t.r["rows"][0]["deletion"] and t.r["events"][-1]["administrator"]
 
@@ -1408,7 +1424,7 @@ def test_slack_messages_say_what_why_where_and_which_button(case):
     }
     t.do("decide", decisions=[t.decision("P1"), t.decision("P2")])
     assert "the blue “Sign 1 promise” button" in t.r["messages"][name]
-    t.do("delete", id="P3", role=name, reason="Duplicate")
+    t.do("delete", id="P3", reason="Duplicate")
     assert "the blue “Review deletion” button" in t.r["messages"][name]
     t.do("withdrawDelete", id="P3")
     t.do("decide", decisions=[t.decision("P3")])
@@ -1514,7 +1530,7 @@ def test_fake_administrator_deletion_and_migration(case):
     t = case
     t.doc = t.doc.replace("Morgan Tester", "Fake CEO")
     t.rid = t.app.execute(dict(kind="addPlan", title="Review", url=LINK), t.actor)
-    t.do("delete", id="P1", role="Fake CEO", reason="Duplicate")
+    t.do("delete", id="P1", reason="Duplicate")
     person = t.app.view()["demoPeople"][1]
     original = t.r["rows"][0]["signers"][0]["packets"]["delete"]
     choice = dict(

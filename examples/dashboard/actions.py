@@ -98,11 +98,8 @@ class Withdraw(Change):
 
 
 class Delete(Change):
-    """Role is the signer who approves. Leave it out only if no signer has a key."""
-
     kind: Literal["delete"]
     id: str
-    role: str | None = None
     reason: str
 
 
@@ -224,9 +221,13 @@ class UpdateSavedPlan(Action):
 
 class UpdatePlan(Change):
     kind: Literal["updatePlan"]
-    source: str | None = None
-    title: str | None = None
+    source: str
     reason: str
+
+
+class Rename(Change):
+    kind: Literal["rename"]
+    title: str
 
 
 class Archive(Change):
@@ -242,7 +243,7 @@ class ChangeComment(Change):
 
 
 SCHEMAS = {
-    "manage_experiment": UpdateSource | UpdateSavedPlan | UpdatePlan | Archive | Publish,
+    "manage_experiment": Rename | UpdateSource | UpdateSavedPlan | UpdatePlan | Archive | Publish,
     "delete_evidence": RemoveEvidence,
     "create_experiment": Snapshot | Document | AddPlan | Extract,
     "add_promise": Add,

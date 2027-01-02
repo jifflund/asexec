@@ -40,23 +40,5 @@
     "title": "Backup Run Owner",
     "public_key": "458e1af562cc9c4bf318e896b65f0d696828a67f6c73fc2cd2a4fb3b356329ef",
     "demo": true
-  },
-  {
-    "name": "Jamie Example",
-    "title": "Partner Representative",
-    "public_key": "97e93d1b2aa536f0011b19a6e3d3627a57cbf8322a4011d7f03cf7d132303c58",
-    "demo": true
-  },
-  {
-    "name": "Jane Doe",
-    "title": "Safety Reviewer",
-    "public_key": "3d218f0219b5c57af1268faf9fcc845ed970721a9b68eb8c87c000d6f63feb67",
-    "demo": true
-  },
-  {
-    "name": "John Smith",
-    "title": "Experiment Lead",
-    "public_key": "30cb2081f21d3e0e7d471723e171e3861ffbd5c54d12c2ed9d7363f539408a29",
-    "demo": true
   }
 ]

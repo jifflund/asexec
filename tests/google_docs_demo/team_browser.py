@@ -200,7 +200,7 @@ async def signer_left(page, call):
         # is the last in its queue, so the application must close the drawer itself.
         await page.locator("dialog[open]").wait_for(state="hidden")
 
-    run, left = None, "Fake Partner Representative"
+    run, left = None, "Fake Backup Run Owner"
     promises = [
         dict(text="Approve it.", phase="approval", names=["Fake CEO"], clauses=["C1"]),
         dict(text="Read the log.", phase="post", names=[left], clauses=["C2"], need="Log"),
@@ -444,7 +444,7 @@ async def check(root, command, url, account):
         await page.wait_for_selector("tr[data-id]")
         assert "QA safety check" in await page.inner_text("body")
         row = dict(text="Log shutdown", phase="post", names="Fake CEO", clauses="C2", need="Log")
-        await act("manage_experiment", "updatePlan", title="QA review", reason="Correct title")
+        await act("manage_experiment", "rename", title="QA review")
         await act("add_promise", "add", **row)
         # Watch one row in the open experiment. Neither side gets a reload or a new session.
         await page.click("tr[data-id]")
@@ -519,8 +519,11 @@ async def check(root, command, url, account):
         print(
             "P2 synchronized both ways without reload. Concurrent draft protected. Audit matches."
         )
-        await act("delete_promise", "delete", id="P2", role="Fake CEO", reason="Check scope")
-        await act("delete_promise", "withdrawDelete", id="P2")
+        # Nobody signed this one, so it is gone at once.
+        await act("add_promise", "add", **row | dict(text="Log it twice"))
+        await page.wait_for_selector('tr[data-id="P3"]')
+        await act("delete_promise", "delete", id="P3", reason="Same as P2")
+        await page.wait_for_selector('tr[data-id="P3"]', state="detached")
         await act("comment", "comment", id="P2", note="Keep this check")
         seq = (await call("get_screen", screen="comments", run=rid))["items"][0]["seq"]
         await act(
@@ -557,6 +560,12 @@ async def check(root, command, url, account):
         await page.click("#nextTask")
         for _ in range(2):
             await page.click("#approveOne")
+        await page.wait_for_selector(".status[data-pre=true]")
+        # Whoever signed it has to approve deleting it.
+        state["revision"] = (await call("get_experiment", run=rid))["revision"]
+        await act("delete_promise", "delete", id="P2", reason="Check scope")
+        await page.locator("#nextTask", has_text="Review deletion").wait_for()
+        await act("delete_promise", "withdrawDelete", id="P2")
         await page.wait_for_selector(".status[data-pre=true]")
         # Reading a signed promise that someone edits must not put "Approve" under the finger.
         await page.click('tr[data-id="P1"]')
@@ -687,10 +696,9 @@ async def check(root, command, url, account):
         await act("manage_experiment", "archive", reason="Practice done")
         await page.locator("#nextTask", has_text="Restore").wait_for()
         await act("manage_experiment", "restore", reason="Review")
-        audit = await call("export_audit")
+        audit = (await call("export_audit", run=rid))["entries"]
         assert any(
-            e["kind"] == "deleteEvidence" and e["before"]["P2"]["note"]
-            for e in audit["runs"][0]["events"]
+            e["kind"] == "deleteEvidence" and e["changed"]["P2"]["evidence"]["was"] for e in audit
         )
         await page.reload()
         await page.click("#planInfo")
@@ -721,9 +729,8 @@ async def check(root, command, url, account):
         )
         await page.click(f'tr[data-id="{made["run"]}"]')
         await page.click("#planInfo")
-        await page.click("#editPlan")
+        await page.click("#renamePlan")
         await page.fill("#docName", "Browser revision")
-        await page.fill("#reason", "Clarify")
         await page.click("#save")
         await page.locator("#crumb", has_text="Browser revision").wait_for()
         assert (await call("get_screen", screen="experiments", query="Browser revision"))[

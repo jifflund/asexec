@@ -96,18 +96,21 @@ async function personProfile(p) {
      ${mayChange ? '<div class="keyactions">' + button("editPerson", "Edit person") + (keysHere && p.demo ? "" : button("replaceKey", "Replace key")) + (mayRemove && p.status !== "Revoked" ? button("removeKey", "Revoke key", "danger") : "") + (mayRemove ? button("deletePerson", "Delete person", "danger") : "") + "</div>" : managed ? sub("Turn on Admin to change other people.") : ""}
      </section>
      <section><h3>Ed25519 public key</h3><code>${p.public_key}</code>
-       <h3>Key ID</h3><code>${file.keyid}</code>${p.status ? jsonBlock("Key approval history", p.reviews) : ""}<span id="copyStatus" role="status"></span>
+       <h3>Key ID</h3><code>${file.keyid}</code>${p.reviews?.length ? jsonBlock("Key approval history", p.reviews) : ""}<span id="copyStatus" role="status"></span>
      </section>
      ${
        p.history?.length
-         ? "<section><h3>Previous keys</h3>" +
+         ? '<section><details id="oldKeys"><summary>Advanced · old keys</summary>' +
            p.history
              .map(
-               (old) =>
-                 `<p>${escape(old.name)} · ${escape(old.title)}</p><small>${stamp(old.at)}</small><code>${old.public_key}</code>`,
+               (old, i) =>
+                 `<p>${escape(old.name)} · ${escape(old.title)}</p><small>${old.status === "Revoked" ? "Revoked · " : ""}${stamp(old.at)}</small><code>${old.public_key}</code>` +
+                 (mayRemove && old.keyid && old.status !== "Revoked"
+                   ? `<button data-old="${i}">Revoke old key</button>`
+                   : ""),
              )
              .join("") +
-           "</section>"
+           "</details></section>"
          : ""
      }`,
     button("copyPublic", "Copy public key") +
@@ -177,6 +180,8 @@ async function personProfile(p) {
   };
   for (const kind of ["editPerson", "removeKey", "deletePerson"])
     if ($(kind)) $(kind).onclick = () => manageProfile(p, kind);
+  for (const b of drawer.querySelectorAll("[data-old]"))
+    b.onclick = () => manageProfile(p, "removeKey", p.history[b.dataset.old]);
   if ($("replaceKey")) $("replaceKey").onclick = () => (keysHere ? newKey(p) : uploadPublicKey(p));
 }
 
@@ -357,7 +362,7 @@ function directoryHistory() {
           "<section><h3>" +
           escape(visibleName(e.name)) +
           " · " +
-          escape(e.status === "Demo" ? "Fake" : e.status) +
+          escape(e.old ? "Old key" : e.status === "Demo" ? "Fake" : e.status) +
           "</h3>" +
           when(
             (peopleActions[e.action] || e.action) + " by",
@@ -378,15 +383,22 @@ function directoryHistory() {
       .join("") || "<p>No directory changes yet.</p>",
   );
 }
-async function manageProfile(p, kind) {
-  const edit = kind === "editPerson";
-  const title = edit ? "Edit person" : kind === "deletePerson" ? "Delete person" : "Revoke key";
+async function manageProfile(p, kind, old) {
+  const edit = kind === "editPerson",
+    key = old || p;
+  const title = edit
+    ? "Edit person"
+    : kind === "deletePerson"
+      ? "Delete person"
+      : old
+        ? "Revoke old key"
+        : "Revoke key";
   const finishedWith = runs
     .filter(
       (r) =>
         r.runRecord &&
         allSigners(r).some((s) =>
-          [s.promiseReceipt, s.evidenceReceipt].some((x) => x?.public_key === p.public_key),
+          [s.promiseReceipt, s.evidenceReceipt].some((x) => x?.public_key === key.public_key),
         ),
     )
     .map((r) => r.title);
@@ -394,13 +406,15 @@ async function manageProfile(p, kind) {
     ? "A new title keeps every signature. A new name is also used in open experiments, and everyone on those promises signs them again. Recorded runs keep the old name." +
       (keysHere || p.demo ? "" : " The key then needs approval again.")
     : kind === "deletePerson"
-      ? "Remove this person and their key? In open experiments their signatures stop counting and their promises need another signer. Recorded runs keep their signatures. History keeps everything."
+      ? "Remove this person and their key? In open experiments their signatures stop counting and their promises need another signer. Recorded runs keep their signatures. History keeps everything. If someone else may have their key, use Revoke key first."
       : "Use this only if someone else may have the key. Its signatures stop counting everywhere" +
         (finishedWith.length
           ? ", also in these recorded runs, which cannot be signed again: " +
             finishedWith.join(", ")
           : "") +
-        ". The person stays in the directory and can get a new key.";
+        (old
+          ? ". Their current key keeps working."
+          : ". The person stays in the directory and can get a new key.");
   panel(
     title,
     "<h3>" +
@@ -413,7 +427,7 @@ async function manageProfile(p, kind) {
       (edit
         ? input("personName", "Full name", p.name) +
           input("personTitle", "Titles · separate with commas", p.title)
-        : "<code>" + escape(p.keyid) + "</code>") +
+        : "<code>" + escape(key.keyid) + "</code>") +
       errors(),
     button("cancel", "Cancel") +
       button("save", edit ? "Save changes" : title, edit ? "primary" : "danger"),
@@ -426,9 +440,9 @@ async function manageProfile(p, kind) {
     try {
       const users = await submitKey({
         kind,
-        keyid: p.keyid,
-        status: p.status,
-        revision: p.revision,
+        keyid: key.keyid,
+        status: key.status,
+        revision: key.revision,
         ...(edit ? { name: $("personName").value, title: $("personTitle").value } : {}),
       });
       drawer.close();

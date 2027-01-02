@@ -15,7 +15,6 @@
     "INFRASTRUCTURE_LEAD (Fake Infrastructure Lead)",
     "RUN_OWNER (Fake Run Owner)",
     "BACKUP_RUN_OWNER (Fake Backup Run Owner)",
-    "PARTNER_REPRESENTATIVE (Fake Partner Representative)",
     "Governance",
     "C1 Approve the risk plan",
     "Before the experiment, the CEO and CTO must each approve the exact plan version the team will use. It must cover all identified risks, controls, stop conditions and backups.",
@@ -72,7 +71,7 @@
       "text": "Approve one mock catalog read in a 15-minute window, at most six requests per minute, with the run owner and partner as incident contacts.",
       "phase": "approval",
       "names": [
-        "Fake Partner Representative"
+        "Fake Experiment Lead"
       ],
       "clauses": [
         "C2"

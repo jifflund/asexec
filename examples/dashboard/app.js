@@ -1148,8 +1148,12 @@ function lastChange(c) {
 function changedBy(c) {
   const by = c.actor ? " by " + displayActor(c.actor) : "";
   if (c.new !== null) return "Edited" + by;
-  return c.requestedBy && c.requestedBy !== c.actor
-    ? "Deletion asked by " + displayActor(c.requestedBy) + ", approved" + by
+  const approved = [...new Set(c.approvedBy || [c.actor])];
+  return c.requestedBy && approved.some((name) => name !== c.requestedBy)
+    ? "Deletion asked by " +
+        displayActor(c.requestedBy) +
+        ", approved by " +
+        approved.map((name) => displayActor(name)).join(", ")
     : "Deleted" + by;
 }
 const dueLabel = (phase) =>
@@ -1335,7 +1339,7 @@ function eventChanges(e) {
   const gone = before.filter((x) => !after.includes(x)),
     fresh = after.filter((x) => !before.includes(x));
   return (
-    (e.previousTitle && e.previousTitle !== e.title
+    (e.kind !== "rename" && e.previousTitle && e.previousTitle !== e.title
       ? wasNow("Experiment name", e.previousTitle, e.title)
       : "") +
     (e.previousNote ? wasNow("Comment", e.previousNote, e.note || "Deleted") : "") +
@@ -1379,7 +1383,7 @@ function timeline(id) {
     ${input("eventSearch", "Filter by promise, actor, evidence or action")}
     ${!r.managed && r.demo && !r.events.some((e) => e.kind === "extract") ? '<p class="sub">Batch requests use the Doc timeline. Signing times come from individual records when available.</p>' : ""}</section>
     <section class="timeline" id="entries"></section>`,
-    button("download", "Export audit JSON") +
+    button("download", "Export audit") +
       button("seeChanges", "Edited & deleted") +
       (id ? button("allEvents", "Experiment history") : ""),
   );
@@ -1418,26 +1422,13 @@ function timeline(id) {
   setPanelKeys();
   $("seeChanges").onclick = changes;
   if (id) $("allEvents").onclick = () => timeline();
-  $("download").onclick = () => {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(
-      new Blob(
-        [
-          JSON.stringify(
-            { exportedAt: new Date().toISOString(), ...(originalRegisters.get(r) || r) },
-            null,
-            2,
-          ),
-        ],
-        {
-          type: "application/json",
-        },
-      ),
-    );
-    a.download = "asexec-" + r.id + "-audit.json";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  };
+  $("download").onclick = () =>
+    managed
+      ? exportAudit(r)
+      : exportJson("asexec-" + r.id + "-audit", {
+          exportedAt: new Date().toISOString(),
+          ...(originalRegisters.get(r) || r),
+        });
 }
 const requestLabel = (type) => (type === "fulfillment" ? "evidence" : type);
 function queue() {
@@ -1445,7 +1436,8 @@ function queue() {
     (p) => p.request || p.deletion || (!active.managed && requestType(p)),
   );
   const mine = rows.filter(
-    (p) => p.deletion?.role === operator || requestFor(p)?.names?.includes(operator),
+    (p) =>
+      (p.deletion && deciders(p).includes(operator)) || requestFor(p)?.names?.includes(operator),
   );
   const list = (items) =>
     items
@@ -1453,7 +1445,7 @@ function queue() {
         (
           p,
         ) => `<section><h3>${escape(p.id)} · ${escape(p.deletion ? "Deletion" : requestLabel(p.request?.type || requestType(p)))}</h3><p>${escape(p.text)}</p>
-   <p class="sub">${escape(p.deletion ? personLabel(p.deletion.role, p) : p.request?.names.map((n) => personLabel(n, p)).join(", ") || "Ready to request")}</p>
+   <p class="sub">${escape(p.deletion ? decidersOf(p) : p.request?.names.map((n) => personLabel(n, p)).join(", ") || "Ready to request")}</p>
    <button data-pick="${escape(p.id)}">${p.request || p.deletion ? "Review" : "Open promise"}</button></section>`,
       )
       .join("");
@@ -1631,6 +1623,12 @@ function walk(id) {
 }
 const wasDeclined = (p) =>
   active.managed && p.signers.some((s) => s.status === "rejected" || (s.resultAt && !s.result));
+// Who still has to approve the deletion. The old simulation asks one signer.
+const deciders = (p) => p.deletion.waiting || [p.deletion.role];
+const decidersOf = (p) =>
+  deciders(p)
+    .map((name) => personLabel(name, p))
+    .join(", ");
 // Opening this promise goes straight to signing it.
 function asksMe(p) {
   const req = active.managed && requestFor(p);
@@ -1654,8 +1652,8 @@ function inspect(p) {
     return decisions(req.type, [p, ...rest], null, null, true);
   }
   const pending = d
-    ? `<section><h3>Deletion pending · ${escape(personLabel(d.role, p))}</h3><p>${escape(d.reason)}</p>${when("Requested", d.actor, d.at)}
-    ${active.demo && !active.managed ? '<p class="sub">Review as ' + escape(personLabel(d.role, p)) + ' in this simulation.</p><div class="actions">' + button("approveDelete", "Approve deletion", "danger") + button("declineDelete", "Decline") + "</div>" : active.managed ? "" : "<p>Waiting for the assigned signer’s local approval.</p>"}
+    ? `<section><h3>Deletion pending · ${escape(decidersOf(p))}</h3><p>${escape(d.reason)}</p>${when("Requested", d.actor, d.at)}
+    ${active.demo && !active.managed ? '<p class="sub">Review as ' + escape(decidersOf(p)) + ' in this simulation.</p><div class="actions">' + button("approveDelete", "Approve deletion", "danger") + button("declineDelete", "Decline") + "</div>" : active.managed ? "" : "<p>Waiting for the assigned signer’s local approval.</p>"}
     ${active.archived ? "" : button("withdrawDelete", "Withdraw request")}</section>`
     : "";
   // Who said no, when and why, so someone can fix it.
@@ -1695,7 +1693,11 @@ function inspect(p) {
       extra +
       errors(),
     (d && active.managed && !active.archived
-      ? button("decideDelete", d.role === operator ? "Review deletion" : "View request", "primary")
+      ? button(
+          "decideDelete",
+          deciders(p).includes(operator) ? "Review deletion" : "View request",
+          "primary",
+        )
       : "") +
       editControls(p) +
       (teamGateway && report && !d && p.note
@@ -1868,17 +1870,30 @@ function requestForm(p) {
   );
 }
 function deleteForm(p) {
-  const able = p.signers.filter((s) => hasKey(s.name));
-  if (active.managed && !able.length)
+  if (active.managed) {
+    // The server decides. This only says beforehand what will happen.
+    const able = p.signers.filter((s) => hasKey(s.name)),
+      signed = able.filter((s) => s.everSigned),
+      ask = signed.length ? signed : administrator ? [] : able,
+      names = nameList(ask.map((s) => s.name));
     return form(
       p,
       "Delete · " + p.id,
       promiseFields(p) +
         area("reason", "Why should this promise be removed?") +
-        '<p class="sub">No signer of this promise has a key, so nobody has to approve. It is deleted at once and stays in history.</p>',
-      "Delete promise",
+        sub(
+          signed.length
+            ? names + " signed this promise and must approve. It stays until then."
+            : ask.length
+              ? "Nobody signed it yet. Turn on Admin to delete it at once. Otherwise " +
+                names +
+                " must approve."
+              : "Nobody has to approve. It is deleted at once and stays in history.",
+        ),
+      ask.length ? "Ask to delete" : "Delete promise",
       () => ({ kind: "delete", reason: $("reason").value }),
     );
+  }
   form(
     p,
     "Request deletion · " + p.id,
@@ -1886,7 +1901,7 @@ function deleteForm(p) {
       options(
         "reviewer",
         "Approval required from",
-        (active.managed ? able : p.signers).map((s) => [s.name, personLabel(s.name, p)]),
+        p.signers.map((s) => [s.name, personLabel(s.name, p)]),
       ) +
       area("reason", "Why should this promise be removed?") +
       '<p class="sub">The promise stays visible and completion is blocked until review. Approved deletions stay in history.</p>',

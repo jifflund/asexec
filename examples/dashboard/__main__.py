@@ -16,6 +16,7 @@ from examples.google_docs_demo import policy, records
 
 from .journal import DECISIONS, process, verify_saved
 from .model import snapshot, summarize, workspace
+from .screens import audit
 
 HERE = Path(__file__).parent
 
@@ -166,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
                 200, page(managed=getattr(self.server, "managed", False)), "text/html"
             )
         if self.path not in (
-            ("/board", "/status")
+            ("/board", "/status", "/audit")
             if getattr(self.server, "managed", False)
             else ("/runs", "/people")
         ):
@@ -202,6 +203,8 @@ class Handler(BaseHTTPRequestHandler):
                 view = app.view(getuser())
                 if self.path == "/status":
                     view = dict(revision=view["revision"])
+                if self.path == "/audit":
+                    view = audit(view)
                 return self.reply(200, json.dumps(view).encode())
             data = app.directory(edit) if self.path == "/people" else app.load(edit)
             self.reply(200, json.dumps(data).encode())

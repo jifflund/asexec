@@ -256,7 +256,7 @@ async function loadBoard(view) {
         signer.name = displayActor(signer.name, r);
       }
       if (p.request?.names) p.request.names = p.request.names.map((n) => displayActor(n, r));
-      if (p.deletion) p.deletion.role = displayActor(p.deletion.role, r);
+      if (p.deletion) p.deletion.waiting = deciders(p).map((n) => displayActor(n, r));
     }
     r.blockers = (r.blockers || []).map((msg) =>
       displayText(msg.split(" · ").map(visibleName).join(" · "), r),
@@ -513,6 +513,7 @@ async function dispatch(action, afterSave) {
       // Another change would void a signature, so never open signing straight after a change.
       if (["add", "edit"].includes(action.kind))
         return nextTask(active).step === "assign" ? doNext() : undefined;
+      if (p.deletion && deciders(p).includes(operator)) return decisions("delete", [p]);
       inspect(p);
       if (action.kind === "comment" && $("reviewDetails")) $("reviewDetails").open = true;
     }
@@ -801,14 +802,14 @@ function nextTask(r) {
       mine ? "Decide whether to delete " + p.id : "Deletion requested for " + p.id,
       mine
         ? "Read the reason before you approve or decline."
-        : "Waiting for " + p.deletion.role + " to decide.",
+        : "Waiting for " + nameList(deciders(p)) + " to decide.",
       "Review deletion",
       "delete",
       p,
       mine ? "" : "waiting",
     );
-  const deletions = r.rows.filter((p) => p.deletion && p.signers.some((s) => s.packets?.delete));
-  const myDeletion = deletions.find((p) => p.deletion.role === operator);
+  const deletions = r.rows.filter((p) => p.deletion && deciders(p).length);
+  const myDeletion = deletions.find((p) => deciders(p).includes(operator));
   if (myDeletion) return deletionTask(myDeletion, true);
   if (!r.runRecord && r.pre)
     return r.readyCheck
@@ -949,11 +950,11 @@ function nextTask(r) {
       "waiting",
     );
   if (deletions.length) return deletionTask(deletions[0], false);
-  const stuck = r.rows.find((p) => p.deletion && !hasKey(p.deletion.role));
+  const stuck = r.rows.find((p) => p.deletion);
   if (stuck)
     return task(
       "Nobody can decide the deletion of " + stuck.id,
-      stuck.deletion.role + " has no approved key. Withdraw the request and ask someone else.",
+      "Nobody who was asked has a key any more. Withdraw the request and delete it again.",
       "Review deletion",
       "delete",
       stuck,
@@ -1185,7 +1186,7 @@ function doNext() {
     case "declined":
       return inspect(p);
     case "delete":
-      return p.deletion.role === operator ? decisions("delete", [p]) : inspect(p);
+      return deciders(p).includes(operator) ? decisions("delete", [p]) : inspect(p);
     case "key": {
       panel(
         "Resolve missing key",
@@ -1207,25 +1208,29 @@ function doNext() {
   }
 }
 function managePlan(kind) {
-  const edit = kind === "updatePlan";
-  const title = edit
-    ? "Edit plan"
-    : kind === "archive"
-      ? "Delete experiment"
-      : "Restore experiment";
+  const edit = kind === "updatePlan",
+    rename = kind === "rename";
+  const title = {
+    updatePlan: "Edit plan",
+    rename: "Rename experiment",
+    archive: "Delete experiment",
+    restore: "Restore experiment",
+  }[kind];
   panel(
     title,
     (edit
-      ? input("docName", "Experiment name", active.title) +
-        area("sourcePlan", "Plan text", active.sourceText, 8) +
+      ? area("sourcePlan", "Plan text", active.sourceText, 8) +
         "<p>Each promise keeps citing the same line, also when lines move. Saving clears all signatures and evidence. History keeps them.</p>"
-      : "<p>" +
-        escape(active.title) +
-        (kind === "archive"
-          ? " will move to Deleted. Its record and signatures are kept, and you can restore it."
-          : " will reopen for changes.") +
-        "</p>") +
-      area("reason", "Reason") +
+      : rename
+        ? input("docName", "Experiment name", active.title) +
+          "<p>Signatures and evidence stay. History shows the old name.</p>"
+        : "<p>" +
+          escape(active.title) +
+          (kind === "archive"
+            ? " will move to Deleted. Its record and signatures are kept, and you can restore it."
+            : " will reopen for changes.") +
+          "</p>") +
+      (rename ? "" : area("reason", "Reason")) +
       errors(),
     button("back", "Cancel") + button("save", edit ? "Save revision" : title, "primary"),
   );
@@ -1233,8 +1238,8 @@ function managePlan(kind) {
   $("save").onclick = () =>
     dispatch({
       kind,
-      reason: $("reason").value,
-      ...(edit ? { title: $("docName").value, source: $("sourcePlan").value } : {}),
+      ...(rename ? { title: $("docName").value } : { reason: $("reason").value }),
+      ...(edit ? { source: $("sourcePlan").value } : {}),
     });
 }
 function workflowStep(i) {
@@ -1271,6 +1276,7 @@ function workflowStep(i) {
             errors(),
       (teamGateway
         ? button("archivePlan", r.archived ? "Restore experiment…" : "Delete experiment…") +
+          (r.archived ? "" : button("renamePlan", "Rename…")) +
           (r.sourceType === "snapshot" && r.editable ? button("editPlan", "Edit plan…") : "")
         : "") +
         (publish ? button("publish", "Save promises to Google Doc") : "") +
@@ -1285,6 +1291,7 @@ function workflowStep(i) {
     );
     if ($("archivePlan"))
       $("archivePlan").onclick = anew(() => managePlan(r.archived ? "restore" : "archive"));
+    if ($("renamePlan")) $("renamePlan").onclick = anew(() => managePlan("rename"));
     if ($("editPlan")) $("editPlan").onclick = anew(() => managePlan("updatePlan"));
     if ($("publish")) $("publish").onclick = () => dispatch({ kind: "publish" });
     if ($("newDoc")) $("newDoc").onclick = addDocument;
@@ -1497,6 +1504,19 @@ function exportJson(name, data, extension = ".json") {
   a.download = name + extension;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+// Every action once, without clicks, for one experiment or all of them.
+async function exportAudit(run) {
+  try {
+    const all = await api(null, "/audit");
+    const entries = run ? all.filter((e) => e.run === run.id || e.runs?.includes(run.id)) : all;
+    exportJson("asexec-audit" + (run ? "-" + run.id : ""), {
+      exportedAt: new Date().toISOString(),
+      entries,
+    });
+  } catch (e) {
+    fail(e);
+  }
 }
 const binaryHex = (hex) => Uint8Array.from(hex.match(/../g), (b) => parseInt(b, 16));
 async function signLocal(item, decision, key) {
@@ -2660,7 +2680,7 @@ async function activityLog() {
     const entries = [...v.activity].reverse();
     // Clicks, reads and the checks that come with a save. Who someone acts as always shows.
     const small = (e) =>
-      ["decide", "approval"].includes(e.action) ||
+      /^(Checked the (signature|promise list|evidence list)|Verified decisions)/.test(e.message) ||
       (e.action === "activity" && !/^(Switched|Turned) /.test(e.message));
     const drive = v.archive;
     const archive = drive
@@ -2693,7 +2713,7 @@ async function activityLog() {
           ? "<p>Times are UTC.</p>"
           : "<p>Times are UTC. Names are self-reported unless backed by a verified signature. Open a record for its account and source.</p>") +
         "<div id='auditEntries'></div>",
-      button("auditDownload", "Export activity"),
+      button("auditDownload", "Export audit"),
     );
     const draw = () => {
       const q = $("auditSearch").value.toLowerCase();
@@ -2729,13 +2749,7 @@ async function activityLog() {
     );
     $("auditSearch").oninput = $("auditAll").onchange = draw;
     draw();
-    $("auditDownload").onclick = () =>
-      exportJson("asexec-activity", {
-        exportedAt: new Date().toISOString(),
-        activity: v.activity,
-        directoryHistory: v.directoryHistory,
-        runs: v.runs.map((r) => ({ id: r.id, title: r.title, events: r.events })),
-      });
+    $("auditDownload").onclick = () => exportAudit();
   } catch (e) {
     fail(e);
   }

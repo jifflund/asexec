@@ -656,12 +656,11 @@ def test_a_changed_plan_keeps_each_citation_on_its_line(gateway):
         act(ceo, "updatePlan", source=new.replace("Call the site.\n", ""), **change)
 
 
-def test_a_linked_experiment_says_why_it_keeps_its_name(linked):
+def test_a_linked_plan_changes_only_in_its_doc(linked):
     gateway, person, _, add = linked
-    run, act, _, _ = actions(gateway)
-    rid = add()
-    with pytest.raises(policy.RuleError, match="keeps its name"):
-        act(person, "updatePlan", run=rid, title="Other", reason="Better name")
+    _, act, _, _ = actions(gateway)
+    with pytest.raises(policy.RuleError, match="Change it there"):
+        act(person, "updatePlan", run=add(), source="C1 Other.", reason="Clearer")
 
 
 def test_equal_permissions_and_idempotency(gateway):
@@ -861,7 +860,8 @@ def test_screens_coverage_and_signed_deletion(gateway):
         for column in cols.split():
             assert read(name, sort=column)["items"]
     assert read("evidence")["items"][0]["source"]["C2"] == "C2 Check monitor logs."
-    do("delete", id="P2", role="Fake CEO", reason="Duplicate")
+    actions(gateway)[2](person, run, "P2")
+    do("delete", id="P2", reason="Duplicate")
     opts = dict(run=run, promise="P2", kind="delete", signer="Fake CEO", cover=True)
     delegated = gateway.tool(other, "get_signing_packet", opts)
     assert json.loads(delegated["payload"])["administratorFor"] == "Fake CEO"
@@ -956,9 +956,9 @@ def test_short_answers_keep_the_old_state(gateway):
     text = state()["sourceText"]
     do("updatePlan", source=text + "\nKeep the logs for a year.", reason="New rule")
     assert items("history")[-2]["planText"] == dict(removed=[], added=["Keep the logs for a year."])
-    do("updatePlan", title="Renamed", reason="Better name")
-    renamed = next(e for e in items("history")[::-1] if e["kind"] == "updatePlan")
-    assert renamed["title"] == "Renamed" and "planText" not in renamed
+    do("rename", title="Renamed")
+    renamed = items("history")[-1]
+    assert renamed["message"] == "Renamed “Test” to “Renamed”" and "planText" not in renamed
     # An old import kept one promise per entry, without our fields. It must not break the page.
     old = dict(seq=1, at="2026-01-01T00:00:00+00:00", actor="Ann", message="Saved")
     row = dict(id="P1", commitment="Check it", actors=["Ann"])
@@ -1000,7 +1000,7 @@ def test_two_people_and_one_comment(gateway):
     do("add", text="Call the site.", phase="approval", names="Fake CEO")
     added = state()["rows"][-1]["id"]
     stops(f"added {added}", "archive", revision=seen, reason="Old")
-    stops(f"added {added}", "updatePlan", revision=seen, reason="New", title="Other")
+    stops(f"added {added}", "updatePlan", revision=seen, reason="New", source="C1 Other.")
     # Asking for one signature is not about another promise. Evidence is no part of the plan.
     seen = state()["revision"]
     do("edit", id="P1", reason="Shorter.", text="Approve it.")
@@ -1235,7 +1235,7 @@ def test_names_are_unique_until_deleted(gateway):
 
     def rename(run, title):
         r = board.lookup(gateway.view(person)["runs"], run)
-        return act("updatePlan", run=run, revision=r["revision"], title=title, reason="Clearer")
+        return act("rename", run=run, revision=r["revision"], title=title)
 
     first = gateway.change(person, plan(), "MCP")
     with pytest.raises(policy.RuleError, match="already exists"):
@@ -1585,6 +1585,317 @@ def test_a_revoked_key_voids_only_what_it_signed(mine):
     assert not run(rid)["pre"] and not run(rid)["post"]
 
 
+def test_a_new_name_changes_nothing_else(finished):
+    """Renaming is for any experiment at any time. Everything signed stays signed."""
+    gateway, morgan, ceo, _, rid, still_open = finished
+    run, act, sign, change = actions(gateway)
+    # Someone has a signing page open while the name changes, and a signed file is on its way.
+    act(
+        ceo, "add", run=still_open, text="Call the site", phase="approval", names="Morgan, Fake CEO"
+    )
+    was = run(rid), run(still_open)
+    waits = {s["name"]: s["packets"]["promise"] for s in run(still_open)["rows"][-1]["signers"]}
+    pid = run(still_open)["rows"][-1]["id"]
+    seen = run(still_open)["revision"]
+    for old, title in ((rid, "Night run"), (still_open, "Day run"), (still_open, "Early run")):
+        act(ceo, "rename", run=old, title=title)
+        # Also in the saved record itself, before anyone reads it again.
+        saved = board.lookup(json.loads(gateway.board.raw())["runs"], old)
+        assert not [b for b in saved["blockers"] if "stale" in b]
+    for now, before in zip((run(rid), run(still_open)), was, strict=True):
+        for key in ("pre", "post", "version", "plan", "readyCheck", "blockers", "finished"):
+            assert now[key] == before[key], key
+        for p, q in zip(now["rows"], before["rows"], strict=True):
+            assert (p["note"], p["outcome"]) == (q["note"], q["outcome"])
+            for s, t in zip(p["signers"], q["signers"], strict=True):
+                assert [s[k] for k in ("status", "at", "result", "resultAt")] == [
+                    t[k] for k in ("status", "at", "result", "resultAt")
+                ]
+                assert s["packets"].keys() == t["packets"].keys()
+    assert run(rid)["title"] == "Night run" and run(rid)["post"]
+    choice = dict(kind="promise", id=pid, decision="approve", payload=waits["Morgan"])
+    act(morgan, "decide", "team browser", run=still_open, revision=seen, localChoice=choice)
+    path = gateway.board.file.parent / "fake-signers"
+    path /= next(p["keyid"] for p in gateway.board.view()["demoPeople"] if p["name"] == "Fake CEO")
+    receipt = team.sign(waits["Fake CEO"], path, "approve")
+    act(ceo, "decide", run=still_open, revision=seen, decisions=[receipt])
+    assert {s["status"] for s in run(still_open)["rows"][-1]["signers"]} == {"approved"}
+    # History has each name, and a new signature uses the new one.
+    e = [screens.brief_event(e) for e in run(still_open)["events"] if e["kind"] == "rename"]
+    assert [(x["previousTitle"], x["title"], x["actor"]) for x in e] == [
+        ("Still open", "Day run", "Fake CEO"),
+        ("Day run", "Early run", "Fake CEO"),
+    ]
+    act(ceo, "edit", run=still_open, id=pid, text="Call the site twice", reason="Safer")
+    signers = run(still_open)["rows"][-1]["signers"]
+    assert json.loads(signers[0]["packets"]["promise"])["title"] == "Early run"
+    # A name nobody gave it does not hold, however it was signed.
+    with gateway.board.transaction() as state:
+        for e in board.lookup(state["runs"], rid)["events"]:
+            if e["kind"] == "rename":
+                e["previousTitle"] = "Something else"
+    assert not run(rid)["pre"]
+    for title, why in (("Early run", "Change the name first"), ("night RUN", "already exists")):
+        with pytest.raises(policy.RuleError, match=why):
+            act(ceo, "rename", run=still_open, title=title)
+    with pytest.raises(policy.RuleError, match="renamed the experiment while you had this open"):
+        act(ceo, "rename", run=still_open, revision=seen, title="Mine")
+
+
+def test_an_old_key_can_be_revoked(finished):
+    """A replaced key still counts in recorded runs, until someone says it is not safe."""
+    gateway, morgan, ceo, _, rid, still_open = finished
+    run, act, sign, change = actions(gateway)
+
+    def person(name="Morgan Lee"):
+        return next(p for p in gateway.tool(ceo, "list_people", {})["people"] if p["name"] == name)
+
+    # The recorded run knows the person by the name they had then.
+    change(ceo, "editPerson", "Morgan", name="Morgan Lee")
+    first = person()["keyid"]
+    change(ceo, "replaceKey", "Morgan Lee")
+    now = gateway.access.verify(gateway.access.grant("Morgan Lee")[1])
+    for who in (now, ceo):
+        sign(who, still_open, "P1")
+    sign(ceo, still_open, "P2")
+    act(ceo, "result", run=still_open, id="P2", outcome="fulfilled", note="The log is clean.")
+    sign(ceo, still_open, "P2", "evidence")
+    before = run(still_open)
+    assert run(rid)["post"] and before["pre"] and before["readyCheck"]
+    with pytest.raises(policy.RuleError, match="Nobody here has or had this key"):
+        act(ceo, "removeKey", keyid="sha-256:none")
+    with pytest.raises(policy.RuleError, match="Administrator is off"):
+        act(now, "removeKey", "team browser", keyid=first, administrator=False)
+    gateway.tool(
+        ceo,
+        "manage_people",
+        dict(action=dict(kind="removeKey", operationId="old", keyid=first)),
+    )
+    # It voids what that key signed, and only that.
+    assert not run(rid)["pre"] and not run(rid)["post"]
+    assert run(rid)["events"][-1]["message"] == "Revoked an old key of Morgan Lee"
+    assert run(still_open) == before
+    assert person()["status"] == "Approved" and person()["history"][0]["status"] == "Revoked"
+    last = gateway.board.view()["directoryHistory"][-1]
+    assert (last["actor"], last["keyid"], last["old"]) == ("Fake CEO", first, True)
+    with pytest.raises(policy.RuleError, match="already revoked"):
+        act(ceo, "removeKey", keyid=first)
+    # The audit says what changed now, and nothing about the earlier new name.
+    entry = screens.audit(gateway.board.view())[-2]
+    assert entry["kind"] == "removeKey"
+    assert entry["changed"] == dict(status=dict(was="Approved", now="Revoked"))
+    with pytest.raises(policy.RuleError, match="This profile changed"):
+        act(ceo, "removeKey", keyid=person()["keyid"])
+    # Also the key of someone who left. They stay out of People.
+    second = person()["keyid"]
+    change(ceo, "deletePerson", "Morgan Lee")
+    act(ceo, "removeKey", keyid=second)
+    assert not gateway.board.view()["people"]
+    # If they come back, their page shows which keys are revoked.
+    act(ceo, "upload", revision=0, name="Morgan", title="Boss")
+    assert {k["status"] for k in person("Morgan")["history"]} == {"Revoked"}
+    assert person("Morgan")["status"] == "Approved"
+    # Fake people too.
+    fake = next(p for p in gateway.board.view()["demoPeople"] if p["name"] == "Fake CTO")
+    public = keys.generate()[1]
+    file = dict(alg="ed25519", version=1, public_key=public.hex(), keyid=keys.derive_keyid(public))
+    change(ceo, "replaceKey", "Fake CTO", file=file)
+    act(ceo, "removeKey", keyid=fake["keyid"])
+    fake = next(p for p in gateway.board.view()["demoPeople"] if p["name"] == "Fake CTO")
+    assert fake["status"] == "Demo" and fake["history"][0]["status"] == "Revoked"
+
+
+def test_one_change_to_a_person_is_one_entry(mine):
+    gateway, morgan, _, rid, folder = mine
+    run, act, sign, change = actions(gateway)
+    act(morgan, "upload", revision=0, name="Robin", title="Reviewer")
+    change(morgan, "editPerson", "Robin", title="Senior reviewer")
+    change(morgan, "editPerson", "Morgan", title="Head of testing")
+    change(morgan, "replaceKey", "Morgan")
+    view = gateway.board.view()
+    said = ["Added Morgan", "Added Robin", "Changed Robin", "Changed Morgan"]
+    said.append("Replaced the key of Morgan")
+    history = view["directoryHistory"]
+    assert [e["message"] for e in history] == said
+    assert {e["status"] for e in history} == {"Approved"}
+    assert [e["message"] for e in view["activity"] if "seq" not in e] == said
+    assert [e["message"] for e in run(rid)["events"][-2:]] == said[-2:]
+    # A key from somewhere else needs its ID checked, whatever else the request names.
+    here = json.loads(next(folder.glob("robin*.pub")).read_text())
+    public = keys.generate()[1]
+    away = here | dict(public_key=public.hex(), keyid=keys.derive_keyid(public))
+    change(morgan, "replaceKey", "Robin", file=away)
+    change(morgan, "editPerson", "Robin", title="Reviewer", file=here)
+    assert gateway.board.view()["directoryHistory"][-1]["status"] == "Pending"
+    # Someone added later gets what already waits for them, with no further step.
+    later = plan() | dict(title="Later")
+    later["promises"][0]["names"] = ["Sam"]
+    later = gateway.change(morgan, later, "MCP")
+    act(morgan, "upload", revision=0, name="Sam", title="Reviewer")
+    assert run(later)["rows"][0]["signers"][0]["packets"]["promise"]
+
+
+def test_the_audit_has_every_action_once(finished):
+    gateway, morgan, ceo, _, rid, still_open = finished
+    run, act, sign, change = actions(gateway)
+    change(ceo, "editPerson", "Morgan", title="Head of testing")
+    act(ceo, "rename", run=still_open, title="Day run")
+    act(ceo, "edit", run=still_open, id="P2", text="Check monitor logs twice", reason="Safer")
+    act(ceo, "comment", run=still_open, id="P2", note="Which log?")
+    with pytest.raises(policy.RuleError):
+        act(ceo, "result", run=rid, id="P2", outcome="fulfilled", note="Late.")
+    new = "\n".join([SOURCE, *(f"Step {i}." for i in range(30))])
+    act(ceo, "updatePlan", run=still_open, source=new, reason="More steps")
+    for name in ("get_experiment", "get_history"):  # A read changes nothing.
+        gateway.tool(ceo, name, dict(run=rid, offset=0, limit=25))
+    with pytest.raises(ValueError):
+        gateway.tool(ceo, "get_experiment", dict(run="none"))
+    choice = dict(kind="promise", id="P1", decision="approve", payload="{}")
+    with pytest.raises(policy.RuleError):
+        act(ceo, "decide", "team browser", run=still_open, fakeChoice=choice | dict(name="Morgan"))
+    pages, offset = [], 0
+    while offset is not None:
+        page = gateway.tool(ceo, "export_audit", dict(run=None, offset=offset, limit=7))
+        pages += page["entries"]
+        offset = page["nextOffset"]
+    assert len(pages) == page["total"] and pages == screens.audit(gateway.board.view())
+    assert [e["at"] for e in pages] == sorted(e["at"] for e in pages)
+    assert all(e["actor"] and e["at"] and e["channel"] and e["message"] for e in pages)
+    small = ("activity", "decide", "approval")
+    assert {e["message"] for e in pages if e["kind"] in small} == {"Refused · sign · P1"}
+    last = {e["kind"]: e for e in pages}
+    was_now = dict(was="Check monitor logs", now="Check monitor logs twice")
+    edit = next(e for e in pages if e["kind"] == "edit")
+    assert edit["changed"]["P2"]["promise"] == was_now and edit["reason"] == "Safer"
+    assert (edit["experiment"], edit["run"], edit["actor"]) == ("Day run", still_open, "Fake CEO")
+    assert last["editPerson"]["changed"] == dict(title=dict(was="Lead", now="Head of testing"))
+    assert set(last["editPerson"]["runs"]) == {rid, still_open}
+    assert (last["rename"]["previousTitle"], last["rename"]["title"]) == ("Still open", "Day run")
+    assert last["comment"]["reason"] == "Which log?"
+    assert len(last["updatePlan"]["planText"]["added"]) == 30
+    refused = next(e for e in pages if e["message"].startswith("Refused"))
+    assert (
+        refused["message"] == "Refused · save evidence · P2"
+        and "can no longer" in refused["reason"]
+    )
+    assert all(e["reason"] for e in pages if e["message"].startswith("Refused"))
+    signed = [e for e in pages if e["kind"] == "decision"]
+    events = [e for r in gateway.board.view()["runs"] for e in r["events"]]
+    assert len(signed) == len([e for e in events if e["kind"] == "decision"])
+    assert all(e["signerKey"] for e in signed)
+    # An approved deletion is one entry, with what was deleted.
+    sign(ceo, still_open, "P2")
+    act(ceo, "delete", run=still_open, id="P2", reason="Covered by P1")
+    sign(ceo, still_open, "P2", "delete")
+    gone = screens.audit(gateway.board.view())[-1]
+    assert gone["message"].endswith("approved the deletion")
+    assert gone["changed"]["P2"]["promise"]["now"] is None
+    # One experiment, with the changes to its people.
+    only = gateway.tool(ceo, "export_audit", dict(run=rid, offset=0, limit=100))["entries"]
+    assert {e.get("run") for e in only} == {rid, None}
+    assert "Changed Morgan" in [e["message"] for e in only]
+    with pytest.raises(ValueError):
+        gateway.tool(ceo, "export_audit", dict(run="none", offset=0, limit=100))
+    with TestClient(gateway.app(), base_url=LOCAL) as c:
+        assert c.get("/audit", follow_redirects=False).status_code != 200
+        token = gateway.access.grant("Fake CTO")[1]
+        c.post("/login", headers={"origin": LOCAL}, data={"token": token})
+        assert c.get("/audit").json() == screens.audit(gateway.board.view())
+
+
+def test_only_people_who_signed_approve_a_deletion(mine):
+    """An administrator deletes what nobody signed. Everyone who did sign has to agree."""
+    gateway, morgan, _, rid, _ = mine
+    run, act, sign, change = actions(gateway)
+    ceo, cto = (gateway.access.verify(gateway.access.grant(n)[1]) for n in ("Fake CEO", "Fake CTO"))
+    sign(morgan, rid, "P1")
+
+    def add(*signed, names="Morgan, Fake CEO, Fake CTO"):
+        act(morgan, "add", run=rid, text="Call the site", phase="before", need="Log", names=names)
+        pid = run(rid)["rows"][-1]["id"]
+        for who in signed:
+            sign(who, rid, pid)
+        return pid
+
+    def row(pid):
+        return next((p for p in run(rid)["rows"] if p["id"] == pid), None)
+
+    def delete(pid, channel="MCP", **kw):
+        act(morgan, "delete", channel, run=rid, id=pid, reason="Duplicate", **kw)
+        return row(pid) and row(pid)["deletion"]["waiting"]
+
+    def decline(who, pid, kind):
+        signer = next(s for s in row(pid)["signers"] if s["name"] == who.name)
+        choice = dict(kind=kind, id=pid, decision="decline", payload=signer["packets"][kind])
+        act(who, "decide", run=rid, fakeChoice=choice)
+
+    # Nobody signed. It is gone at once, and only this promise.
+    pid = add()
+    assert delete(pid) is None and row("P1")["signers"][0]["status"] == "approved"
+    gone = run(rid)["history"][-1]
+    assert (gone["id"], gone["actor"], gone["reason"]) == (pid, "Morgan", "Duplicate")
+    # Without Admin its signers decide.
+    assert delete(add(), "team browser", administrator=False) == ["Morgan", "Fake CEO", "Fake CTO"]
+    # Two of three signed. Both must agree, and the third is not asked.
+    pid = add(morgan, ceo)
+    assert delete(pid) == ["Morgan", "Fake CEO"]
+    assert not next(s for s in row(pid)["signers"] if s["name"] == "Fake CTO")["packets"]
+    sign(ceo, rid, pid, "delete")
+    assert row(pid)["deletion"]["waiting"] == ["Morgan"]
+    act(ceo, "withdrawDelete", run=rid, id=pid)
+    statuses = [s["status"] for s in row(pid)["signers"]]
+    assert statuses == ["approved", "approved", "pending"]
+    # An approval counts for its own request only. One no is enough to keep the promise.
+    assert delete(pid) == ["Morgan", "Fake CEO"]
+    sign(morgan, rid, pid, "delete")
+    decline(ceo, pid, "delete")
+    assert not row(pid)["deletion"]
+    assert [s["status"] for s in row(pid)["signers"]] == statuses
+    # An edit clears their signatures. It is no way around the people who gave them.
+    act(morgan, "edit", run=rid, id=pid, text="Call the site twice", reason="Safer")
+    assert {s["status"] for s in row(pid)["signers"]} == {"pending"}
+    decline(ceo, pid, "promise")
+    assert delete(pid) == ["Morgan"]
+    sign(morgan, rid, pid, "delete")
+    assert not row(pid)
+    last = run(rid)["history"][-1]
+    assert (last["requestedBy"], last["approvedBy"]) == ("Morgan", ["Morgan"])
+    # An administrator can approve for someone. A corrected name keeps its place.
+    pid = add(morgan, ceo)
+    delete(pid)
+    change(morgan, "editPerson", "Morgan", name="Morgan Lee")
+    now = next(s for s in row(pid)["signers"] if s["name"] == "Morgan Lee")
+    assert row(pid)["deletion"]["waiting"] == ["Morgan Lee", "Fake CEO"] and now["packets"]
+    opts = dict(run=rid, promise=pid, kind="delete", signer="Fake CEO", cover=True)
+    got = gateway.tool(cto, "get_signing_packet", opts)
+    choice = dict(id=pid, kind="delete", decision="approve", payload=got["payload"])
+    act(cto, "decide", run=rid, forSigner="Fake CEO", fakeChoice=choice)
+    assert row(pid)["deletion"]["waiting"] == ["Morgan Lee"]
+    # Somebody who was asked may leave. Then nobody is left to ask, and it can be deleted again.
+    change(ceo, "deletePerson", "Morgan Lee")
+    assert row(pid)["deletion"]["waiting"] == []
+    act(ceo, "withdrawDelete", run=rid, id=pid)
+    act(ceo, "delete", run=rid, id=pid, reason="Duplicate")
+    sign(ceo, rid, pid, "delete")
+    assert not row(pid)
+
+
+def test_an_older_deletion_request_still_works(mine):
+    """It names one signer."""
+    gateway, morgan, _, rid, _ = mine
+    run, act, sign, change = actions(gateway)
+    sign(morgan, rid, "P1")
+    act(morgan, "delete", run=rid, id="P1", reason="Duplicate")
+    with gateway.board.transaction() as state:
+        request = board.lookup(state["runs"], rid)["rows"][0]["deleteRequest"]
+        request["role"] = request.pop("signers")[0]
+    assert run(rid)["rows"][0]["deletion"]["waiting"] == ["Morgan"]
+    change(morgan, "editPerson", "Morgan", name="Morgan Lee")
+    now = gateway.access.verify(gateway.access.grant("Morgan Lee")[1])
+    sign(now, rid, "P1", "delete")
+    assert [p["id"] for p in run(rid)["rows"]] == ["P2"]
+
+
 def test_a_revoked_key_stops_counting_everywhere(finished):
     gateway, morgan, ceo, _, rid, still_open = finished
     run, act, sign, change = actions(gateway)
@@ -1679,8 +1990,9 @@ def test_two_windows_and_two_codes_of_one_person(mine):
     with pytest.raises(policy.RuleError, match="now acts as Morgan.*Reload"):
         act(person, "comment", "team browser", run=rid, id="P1", note="Hi", operator="Fake CTO")
     # A request made over MCP is withdrawn in the dashboard by the same person, without Admin.
-    act(person, "delete", run=rid, id="P2", role="Fake CEO", reason="Not needed")
     other = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+    sign(other, rid, "P2")
+    act(person, "delete", run=rid, id="P2", reason="Not needed")
     off = dict(channel="team browser", administrator=False, run=rid, id="P2")
     with pytest.raises(policy.RuleError, match="Only the requester"):
         act(other, "withdrawDelete", **off)
@@ -1840,7 +2152,7 @@ def test_nobody_waits_for_other_peoples_signatures(gateway):
     assert "sign 2 promises" in run()["messages"]["Fake CTO"]
     assert "Fake CEO" not in run()["messages"]
     # A deletion under review holds up that promise only.
-    do(ceo, "delete", id="P5", role="Fake CTO", reason="Not needed")
+    do(ceo, "delete", id="P5", reason="Not needed")
     sign(cto, "P1")
     # The run still needs everyone.
     do(ceo, "verifyPre")

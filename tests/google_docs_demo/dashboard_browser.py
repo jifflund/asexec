@@ -481,21 +481,26 @@ def check(base, url):
 
             def remove():
                 c("#remove")
+                assert says in p.inner_text("dialog")
                 fill("#reason", "Duplicate")
                 c("#save")
-                w("#decideDelete")
 
+            # Admin is off, so its signer has to approve. Their approval opens at once.
+            says = "Turn on Admin to delete it at once. Otherwise Fake CEO"
             remove()
+            w("#approveOne")
+            close()
+            row(4)
             c("#withdrawDelete")
             w("#remove")
             remove()
+            w("#approveOne")
             close()
             next_action("Review deletion")
             c("#nextTask")
             decide("decline")
             row(4)
             remove()
-            c("#decideDelete")
             decide()
             assert p.locator(".removed").count() == 1
             next_action("Sign ")
@@ -807,10 +812,10 @@ def check(base, url):
             w("#auditSearch")
             fill("#auditSearch", "Morgan Tester")
             assert "self-reported" in p.inner_text("#auditEntries")
-            download("#auditDownload", base / "activity.json")
-            log = json.loads((base / "activity.json").read_text())["activity"]
-            assert any(e.get("failed") for e in log)
-            assert all(e["actor"] and e["at"] and e["action"] for e in log)
+            download("#auditDownload", base / "audit.json")
+            log = json.loads((base / "audit.json").read_text())["entries"]
+            assert any(e["message"].startswith("Refused") for e in log)
+            assert all(e["actor"] and e["at"] and e["kind"] and e["message"] for e in log)
             close()
             agent("revokeKey", kid)
             w("text=No key", strict=False, timeout=10000)
@@ -829,6 +834,14 @@ def check(base, url):
             p.set_input_files("#publicFile", base / "pair.pub")
             c("#save")
             hidden()
+            fill("#search", "Morgan Updated")
+            c("tr[data-id]")
+            c("#oldKeys > summary")
+            c("#oldKeys button >> nth=0")
+            assert "Their current key keeps working" in p.inner_text("#drawer")
+            c("#save")
+            hidden()
+            assert agent("view")["people"][0]["status"] != "Revoked"
             fill("#search", "Morgan Updated")
             c("tr[data-id]")
             c("#removeKey")

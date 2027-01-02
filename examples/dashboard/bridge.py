@@ -16,6 +16,7 @@ from examples.google_docs_demo.policy import RuleError, digest, require
 
 from .board import Board, event, timestamp
 from .plans import passages
+from .screens import audit
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -138,6 +139,7 @@ def serve(board, relay, owner):
                 update = {}
                 if previous != changed:
                     view = board.view()
+                    view["audit"] = audit(view)
                     data = gzip.compress(
                         json.dumps(view, separators=(",", ":")).encode(), compresslevel=2
                     )

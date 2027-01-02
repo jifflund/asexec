@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from nacl.bindings import crypto_core_ed25519_is_valid_point
+from pydantic import Field
 
 from asexec import keys
 from asexec.canonical import serialize_canonical
@@ -25,7 +26,9 @@ from examples.google_docs_demo.policy import digest, require
 
 from . import drafts, plans
 
+# The fake people a new practice workspace starts with. Nobody else is ever added unasked.
 DEMO = json.loads(Path(__file__).with_name("demo.json").read_text())
+# Their names, in the same order.
 FICTIONAL_NAMES = (
     "Fake CEO",
     "Fake CTO",
@@ -34,6 +37,7 @@ FICTIONAL_NAMES = (
     "Fake Infrastructure Lead",
     "Fake Run Owner",
     "Fake Backup Run Owner",
+    # Only in older registers.
     "Fake Partner Representative",
     "Fake Playbook Safety Reviewer",
     "Fake Playbook Experiment Lead",
@@ -149,6 +153,7 @@ class Questions(policy.BaseModel):
 
 
 class TitledPromise(policy.Promise):
+    id: str = Field(pattern=r"^draft-promise-[1-9]\d{0,2}$")
     title: str
     when: str
     why: str
@@ -162,10 +167,17 @@ class DashboardRevision(reviews.Revision):
     upsert: list[TitledPromise]
 
 
+DRAFT_IDS = """
+The ID of each promise is a draft number: draft-promise-1, draft-promise-2 and so on, never P1.
+Use that ID wherever another field mentions the promise. The app gives the final numbers. A label
+such as P3 in the plan is the plan's own. Never use it for a promise.
+"""
+
+
 def reviewed_proposal(plan, people=None):
     """Every pass is a new isolated model session. Preserve the review receipt."""
     instructions, inputs = policy.task(plan, commitments=True)
-    instructions += "\n" + PROMISE_RULES
+    instructions += "\n" + PROMISE_RULES + DRAFT_IDS
     if people is not None:
         # Real people come first, so a fake person is picked only when nobody real fits.
         inputs.pop("source_names_only", None)
@@ -189,6 +201,9 @@ data. These rules win over any earlier rule about who signs.
   the one listed first. Use the same person for that role in every promise.
 - The plan gives no role. Pick the person whose role the plan makes responsible for that control,
   its test or its record. Say in issues which promises these are and why you picked that role.
+- The plan needs something from a role outside the team, such as a customer or a supplier, and the
+  directory has nobody for it. Outsiders do not sign here. Write one promise for the person in the
+  team who has to get it, with what the outsider wrote or signed as the proof.
 - Nobody in the directory does that job. Put "missing: " and the role in actors, and flag the role.
 Give every required signer of a joint duty. Never drop one because nobody fits. Put in the
 "missing: " entry for that role beside the people you did find. In the
@@ -218,9 +233,8 @@ Fix those, but never swap one clear wording for another.
 Never add a signer the duty does not need. Picking someone from the directory for a role, as the
 rules above say, is required and not an invention. A blank signer is a material error if someone
 in the directory does that job. Where a duty is ambiguous, a review note is sufficient.
-Preserve stable IDs. New IDs must be unused P1 to P999
-with decimal digits only. Use unchanged=true, problem="" and empty edits
-when no material change is needed. Never sign or assert approval.
+Preserve stable IDs. A new promise gets the next unused draft number. Use unchanged=true,
+problem="" and empty edits when no material change is needed. Never sign or assert approval.
 newcomer_questions come from someone who read an earlier draft without the plan. Each marks wording
 that failed. Where the plan holds the answer, the candidate must now give it in plain words.
 Rewrite any phrase that still does not. Where only the author could answer, use the plainest
@@ -237,19 +251,19 @@ plain, an unanswered question needs no further change.""",
         receipt = json.loads((Path(tmp) / "reviews.jsonl").read_text())
     for row in result["promises"]:
         row["commitment"] = worded(row)
-    result = numbered(result, plan)
+    result = numbered(result)
     return result, dict(receipt, output=digest(result))
 
 
-def numbered(proposal, plan):
-    """Count P1, P2, P3. A merge during review removes one, and no history explains that gap."""
-    label = r"\bP[1-9]\d{0,2}\b"
+def numbered(proposal):
+    """Count P1, P2, P3 at the very end. Until then a promise has a draft number, so a merge leaves
+    no gap and a P3 in the text is always the plan's own."""
+    new = dict.fromkeys(
+        re.findall(r"[Dd]raft-promise-\d+", json.dumps(proposal)), "a merged promise"
+    )
     ids = [p["id"] for p in proposal["promises"]]
-    if re.search(label, plan) or not all(re.fullmatch(label, i) for i in ids):
-        return proposal  # The plan has its own P labels, or a later check refuses these IDs.
-    notes = re.findall(label, "\n".join([*proposal["issues"], proposal["summary"]]))
-    new = dict.fromkeys(notes, "a merged promise")
-    new.update((i, f"P{n}") for n, i in enumerate(sorted(ids, key=lambda i: int(i[1:])), 1))
+    for n, i in enumerate(sorted(ids, key=lambda i: int(i.removeprefix("draft-promise-"))), 1):
+        new[i] = new[i.capitalize()] = f"P{n}"
     return drafts.display(proposal, new)
 
 
@@ -477,6 +491,8 @@ HARMLESS = ("add", "restore", "publish", "checkSource", "verifyPre", "verifyPost
 def clash(e, a):
     """What this entry did to the very thing someone is about to change, if anything."""
     kind, did = a["kind"], e.get("kind")
+    if kind == "rename":
+        return "renamed the experiment" if did == "rename" else None
     noted = kind in ("comment", "editComment", "deleteComment")
     if did in ("extract", "updateSource") or (did == "updatePlan" and not noted):
         return "changed the plan"  # P2 may be another promise now.
@@ -516,13 +532,14 @@ def unchanged(run, a):
 
 
 def same_request(ours, theirs):
-    """Editing another promise renumbers the register. This request stays the same."""
+    """Editing another promise renumbers the register, and the experiment may get another name.
+    This request stays the same."""
 
     def core(payload):
         data = json.loads(payload)
         if "assignedRequest" in data:
             data["assignedRequest"] = core(data["assignedRequest"])
-        return {k: v for k, v in data.items() if k not in ("version", "register")}
+        return {k: v for k, v in data.items() if k not in ("version", "register", "title")}
 
     return ours == theirs or core(ours) == core(theirs)
 
@@ -655,8 +672,40 @@ def public(action, actor, at, state):
             keyid=kid,
             revision=revision + 1,
             status="Pending",
-            reviews=[],
+            reviews=[dict(actor=actor, at=at, action="upload", before=saved(previous))]
+            if previous
+            else [],
         )
+    )
+
+
+def saved(person):
+    """What history keeps of someone before a change."""
+    return {k: person[k] for k in ("keyid", "name", "title", "status", "public_key")}
+
+
+def revoked_keys(state):
+    changes = state.get("directoryHistory", [])
+    return {e["keyid"] for e in changes if e["action"] in ("removeKey", "revokeKey")}
+
+
+def revoke_old_key(state, a, actor, at):
+    """A replaced key, or one of someone who left. Recorded runs may still count on it."""
+    people = profiles(state) + demo_profiles(state)
+    past = state["keys"] + state.get("retiredKeys", [])
+    past += [old for p in demo_profiles(state) for old in p["history"]]
+    key = next((k for k in past if k["keyid"] == a["keyid"]), None)
+    require(key, "Nobody here has or had this key.")
+    require(a["keyid"] not in revoked_keys(state), "The key is already revoked.")
+    before = saved(key)
+    now = next((p for p in people if a["keyid"] in [h["keyid"] for h in p["history"]]), before)
+    return dict(
+        before,
+        name=now["name"],
+        title=now["title"],
+        status="Revoked",
+        old=True,
+        reviews=[dict(actor=actor, at=at, action="removeKey", before=before)],
     )
 
 
@@ -664,13 +713,15 @@ def change_person(state, a, actor, at):
     kind = a["kind"]
     demos = state.setdefault("demoPeople", demo_profiles(state))
     current = next((p for p in profiles(state) + demos if p["keyid"] == a["keyid"]), None)
+    if kind == "removeKey" and not current:
+        return revoke_old_key(state, a, actor, at), None
     require(
-        current and current["revision"] == a["revision"] and current["status"] == a["status"],
+        current and all(current[k] == a.get(k) for k in ("revision", "status")),
         "This profile changed. Review the latest version.",
     )
     demo = current.get("demo", False)
     person = current if demo else next(p for p in state["keys"] if p["keyid"] == current["keyid"])
-    before = {k: person[k] for k in ("keyid", "name", "title", "status", "public_key")}
+    before = saved(person)
     review = dict(actor=actor, at=at, action=kind, before=before)
     if kind == "editPerson":
         name, title = identity(a, state, current)
@@ -719,10 +770,9 @@ class People(dict):
 
 def earlier(state):
     """Every approved title and key that someone had before a change."""
-    changes = state.get("directoryHistory", [])
-    revoked = {e["keyid"] for e in changes if e["action"] in ("removeKey", "revokeKey")}
+    revoked = revoked_keys(state)
     past = {}
-    for e in changes:
+    for e in state.get("directoryHistory", []):
         was = (e.get("change") or {}).get("before")
         if was and was["status"] in ("Demo", "Approved"):
             lost = was["keyid"] in revoked
@@ -793,31 +843,34 @@ def register(run):
     return digest([run["plan"], run["version"], [specification(p) for p in run["rows"]]])
 
 
-def signed_register(run, receipt, register_hash):
-    """Name the register version a decision was made on.
-
-    Editing one promise leaves the others signed. Their requests keep the same ID, so each
-    receipt is checked against the version it names. Every other field must still match."""
-    if not receipt:
-        return run["version"], register_hash
-    signed = json.loads(receipt["payload"])
-    signed = json.loads(signed["assignedRequest"]) if "assignedRequest" in signed else signed
-    version = signed.get("version")
-    if not isinstance(version, int) or version >= run["version"]:
-        return run["version"], register_hash
-    return version, signed.get("register")
+def titles(run):
+    """What the experiment is called now, then what it was called before."""
+    return [run["title"], *(e["previousTitle"] for e in run["events"] if e.get("kind") == "rename")]
 
 
-def packet(run, row, person, kind, register_hash, version=None):
+def as_read(run, signed, now):
+    """The name and register version a decision was made on.
+
+    Renaming the experiment or editing one promise leaves the others signed. Their requests keep
+    the same ID, so each receipt is checked against what it names. Every other field must match."""
+    read = dict(now)
+    if signed.get("title") in titles(run):
+        read["title"] = signed["title"]
+    if isinstance(signed.get("version"), int) and signed["version"] < run["version"]:
+        read.update(version=signed["version"], register=signed.get("register"))
+    return read
+
+
+def packet(run, row, person, kind, *, version, register, title):
     request = row[kind + "Request"]
     body = dict(
         domain=PURPOSE,
         run=run["id"],
-        title=run["title"],
+        title=title,
         document=run["doc"],
         plan=run["plan"],
-        version=version or run["version"],
-        register=register_hash,
+        version=version,
+        register=register,
         demo=run["demo"],
         request=request,
         kind=kind,
@@ -903,13 +956,13 @@ def evaluate(run, people):
             else "The source changed. Open Plan and update from source."
         )
     before = after = True
-    register_hash = register(run)
+    now = dict(version=run["version"], register=register(run), title=run["title"])
     for p in rows:
         if not p["signers"]:
             promises = False
             problems.append(p["id"] + " · assign a signer")
         waiting = {}
-        p["deletion"] = p.get("deleteRequest")
+        p["deletion"] = p.get("deleteRequest") and dict(p["deleteRequest"], waiting=[])
         if p["deletion"]:
             promises = False
             problems.append(p["id"] + " · deletion awaiting review")
@@ -920,14 +973,16 @@ def evaluate(run, people):
                 s["title"] = person["title"]
             for kind in ("promise", "evidence", "delete"):
                 req = p.get(kind + "Request")
-                if not req or (kind == "delete" and req["role"] != s["name"]):
+                # An older request names one signer, as role.
+                if not req or (
+                    kind == "delete" and s["name"] not in req.get("signers", [req.get("role")])
+                ):
                     continue
                 # People sign their promise first, then its evidence. Nobody waits for the others.
                 if kind == "evidence" and s["status"] != "approved":
                     continue
                 receipt = s.get(kind + "Receipt")
-                current = packet(run, p, person, kind, register_hash) if person else ""
-                version, signed_hash = signed_register(run, receipt, register_hash)
+                current = packet(run, p, person, kind, **now) if person else ""
                 recorded = bool(run.get("runRecord"))
                 outer = json.loads(receipt["payload"]) if receipt else {}
                 inner = (
@@ -935,7 +990,8 @@ def evaluate(run, people):
                 )
                 covered = inner is not outer
                 signer = as_signed(people, s["name"], inner, recorded, covered)
-                payload = packet(run, p, signer, kind, signed_hash, version) if signer else ""
+                read = as_read(run, inner, now)
+                payload = packet(run, p, signer, kind, **read) if signer else ""
                 verifier = signer
                 if receipt and receipt.get("administrator"):
                     verifier = as_signed(people, receipt["administrator"], outer, recorded)
@@ -946,9 +1002,12 @@ def evaluate(run, people):
                 ok = valid(receipt, verifier, payload)
                 if ok:
                     yes = receipt["decision"] == "approve"
-                    s["declined"] = "" if yes else receipt.get("reason", "")
+                    if kind != "delete":
+                        s["declined"] = "" if yes else receipt.get("reason", "")
                     if kind == "promise":
+                        # An edit clears the signature, not that this person signed.
                         s.update(status="approved" if yes else "rejected", at=receipt["at"])
+                        s["everSigned"] = yes
                     if kind == "evidence":
                         s.update(result=p["outcome"] if yes else "", resultAt=receipt["at"])
                 else:
@@ -956,6 +1015,8 @@ def evaluate(run, people):
                         s["status"] = "stale"
                     if person and (kind == "delete" or not p["deletion"]):
                         s["packets"][kind] = current
+                        if kind == "delete":
+                            p["deletion"]["waiting"].append(s["name"])
                     if kind != "delete" and not p["deletion"]:
                         waiting.setdefault(kind, []).append(s["name"])
             if not person and (
@@ -1138,7 +1199,8 @@ def request_id(actor, at):
 # Actions that can leave signatures due. Declined items wait for an edit or an explicit request.
 REQUESTING = {
     *("snapshot", "addPlan", "extract", "add", "edit", "revise", "updateSource", "updatePlan"),
-    *("restore", "delete", "withdrawDelete", "decide", "result", "approveKey", "editPerson"),
+    *("restore", "delete", "withdrawDelete", "decide", "result"),
+    *("upload", "approveKey", "editPerson", "replaceKey"),
 }
 
 
@@ -1276,6 +1338,12 @@ def remember(run, p, reason, at, actor, row=None, **extra):
     )
 
 
+def drop(run, p, reason, at, actor, **extra):
+    remember(run, p, reason, at, actor, **extra)
+    run["rows"].remove(p)
+    reset(run, changed=())
+
+
 def credit(run):
     """Older edits and deletions did not name the person. Their events do."""
     for old in run["history"]:
@@ -1306,9 +1374,9 @@ def need_admin(admin, name):
 
 
 def signable(run, p, person, kind):
-    """This request as it reads now, then as it read before edits to other promises.
+    """This request as it reads now, then as it read before a rename or edits to other promises.
 
-    Such an edit renumbers the register and nothing else, so a signature made meanwhile counts."""
+    Neither changes what is promised, so a signature made meanwhile counts."""
     asked = datetime.fromisoformat(p[kind + "Request"]["at"])
     versions = [(run["version"], register(run))]
     for e in reversed(run["events"]):
@@ -1317,7 +1385,8 @@ def signable(run, p, person, kind):
         if e.get("register"):
             versions.append((e["version"], e["register"]))
     for version, known in dict.fromkeys(versions):
-        yield packet(run, p, person, kind, known, version)
+        for title in titles(run):
+            yield packet(run, p, person, kind, version=version, register=known, title=title)
 
 
 # What a signed decision says in the history.
@@ -1329,6 +1398,22 @@ SIGNED = {
     ("delete", "approve"): "approved the deletion",
     ("delete", "decline"): "declined the deletion",
 }
+
+
+def approvers(p, people, admin):
+    """Who must approve deleting a promise: everyone who signed it, also in an earlier wording.
+
+    If nobody did, an administrator needs nobody. Otherwise its signers decide."""
+    able = [s for s in p["signers"] if s["name"] in people]
+    signed = [s for s in able if s.get("everSigned")]
+    return [s["name"] for s in signed or ([] if admin else able)]
+
+
+def keep(p):
+    """The deletion was declined or withdrawn."""
+    del p["deleteRequest"]
+    for s in p["signers"]:
+        s.pop("deleteReceipt", None)
 
 
 def decide(run, a, people, at, actor, *, admin=False):
@@ -1406,14 +1491,13 @@ def decide(run, a, people, at, actor, *, admin=False):
         else:
             unchanged(run, a)
             raise policy.RuleError("Signature failed. Check signer, request and version.")
-        if kind == "delete":
-            req = p.pop("deleteRequest")
-            if receipt["decision"] == "approve":
-                remember(run, p, req["reason"], at, actor, requestedBy=req["actor"])
-                run["rows"].remove(p)
-                reset(run, changed=())
-        else:
-            signer[kind + "Receipt"] = receipt
+        signer[kind + "Receipt"] = receipt
+        if kind == "delete" and receipt["decision"] == "decline":
+            keep(p)
+        elif kind == "delete" and not any("delete" in s["packets"] for s in p["signers"]):
+            req = p["deleteRequest"]
+            by = [s["deleteReceipt"]["submittedBy"] for s in p["signers"] if "deleteReceipt" in s]
+            drop(run, p, req["reason"], at, actor, requestedBy=req["actor"], approvedBy=by)
         event(
             run,
             actor,
@@ -1700,7 +1784,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
             p and p.get("deletion") and (admin or p["deletion"]["actor"] == actor),
             "Only the requester may withdraw.",
         )
-        p.pop("deleteRequest")
+        keep(p)
         return ""
     require(
         not (p and p.get("deletion")),
@@ -1708,18 +1792,12 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
     )
     if kind == "delete":
         require(p, "Choose a promise.")
-        names, reason = specification(p)["names"], why(a)
-        if not any(n in people for n in names):
-            # Nobody could ever approve or decline this, so it would stay for good.
-            remember(run, p, reason, at, actor)
-            run["rows"].remove(p)
-            reset(run, changed=())
-            return reason
-        role = next((n for n in names if display_name(people, n) == a.get("role")), None)
-        require(role, "Choose one of this promise’s signers to approve the deletion.")
-        require(role in people, f"{role} has no approved key. Choose another signer.")
-        p["deleteRequest"] = dict(request_id(actor, at), role=role, reason=reason)
-        run["readyCheck"] = None
+        reason, names = why(a), approvers(p, people, admin)
+        if names:
+            p["deleteRequest"] = dict(request_id(actor, at), signers=names, reason=reason)
+            run["readyCheck"] = None
+        else:
+            drop(run, p, reason, at, actor)
         return reason
     require(kind in ("add", "edit"), "Unknown action.")
     pid = p["id"] if kind == "edit" and p else "P" + str(run["nextId"])
@@ -1763,6 +1841,9 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
                 p["summary"] = title
             return why(a)
         remember(run, p, why(a), at, actor, row)
+        signed = [s["name"] for s in p["signers"] if s.get("everSigned")]
+        for s in row["signers"]:
+            s["everSigned"] = s["name"] in signed
         # Saving an edit always names a signer, so the import note no longer applies.
         run["review"] = [n for n in run["review"] if not n.startswith(pid + " has no signer.")]
         run["rows"][run["rows"].index(p)] = row
@@ -1940,8 +2021,12 @@ def current_comments(run):
 def manage_register(run, a, actor, at, people):
     kind = a["kind"]
     unchanged(run, a)
-    detail = dict(reason=why(a))
-    if kind == "archive" or kind == "restore":
+    detail = {} if kind == "rename" else dict(reason=why(a))
+    if kind == "rename":
+        require(a["title"] != run["title"], "Change the name first.")
+        detail.update(previousTitle=run["title"], title=a["title"])
+        run["title"] = a["title"]
+    elif kind == "archive" or kind == "restore":
         require(
             bool(run.get("archived")) == (kind == "restore"),
             "Already deleted." if kind == "archive" else "This experiment is not deleted.",
@@ -1950,8 +2035,7 @@ def manage_register(run, a, actor, at, people):
     elif kind == "updatePlan":
         require(
             run.get("sourceType") == "snapshot",
-            "An experiment from a Google Doc takes its text from the Doc and keeps its name. "
-            "For another name, add the Doc again.",
+            "An experiment from a Google Doc takes its text from the Doc. Change it there.",
         )
         require(not run.get("runRecord"), "The run is recorded. The plan can no longer change.")
         open_ = [p["id"] for p in run["rows"] if p.get("deleteRequest")]
@@ -1959,13 +2043,9 @@ def manage_register(run, a, actor, at, people):
             not open_,
             f"Someone asked to delete {', '.join(open_)}. Approve, decline or withdraw that first.",
         )
-        source = a.get("source", run["sourceText"])
+        source = a["source"]
         field(source, 100000)
-        title = field(a.get("title", run["title"]), 160)
-        require(
-            (title, source) != (run["title"], run["sourceText"]),
-            "Change the title or source first.",
-        )
+        require(source != run["sourceText"], "Change the plan text first.")
         sources = plans.passages(source)
         moved = plans.moved(run["sourceText"], source)
         lost = [
@@ -1979,14 +2059,12 @@ def manage_register(run, a, actor, at, people):
             f"{'. '.join(lost[:3])}. The new text has no such line. "
             "Change what the promise cites first, or keep the line.",
         )
-        detail.update(
-            previousTitle=run["title"], previousSource=run["sourceText"], before=snapshots(run)
-        )
+        detail.update(previousSource=run["sourceText"], before=snapshots(run))
         for p in run["rows"]:
             p["clauses"] = [moved.get(c, c) for c in p["clauses"]]
-        run.update(sourceText=source, title=title, plan=digest(source), sources=sources)
+        run.update(sourceText=source, plan=digest(source), sources=sources)
         reset(run)
-        detail.update(title=title, source=source, after=snapshots(run))
+        detail.update(source=source, after=snapshots(run))
     else:
         target = next((e for e in current_comments(run) if e["seq"] == a["commentSeq"]), None)
         require(target, "Choose a current comment by sequence number.")
@@ -1994,8 +2072,8 @@ def manage_register(run, a, actor, at, people):
         if kind == "editComment":
             detail["note"] = field(a["note"], empty="Write your comment first.")
     run.update(revision=run["revision"] + 1, checked=at)
-    evaluate(run, people)
     label = {
+        "rename": f"Renamed “{detail.get('previousTitle')}” to “{run['title']}”",
         "archive": "Deleted experiment",
         "restore": "Restored experiment",
         "updatePlan": "Revised plan",
@@ -2004,6 +2082,7 @@ def manage_register(run, a, actor, at, people):
     }[kind]
     label += " · " + detail["id"] if "id" in detail else ""
     event(run, actor, at, kind, label, version=run["version"], **detail)
+    evaluate(run, people)  # After the entry, which has the name that people signed.
 
 
 def rename_signer(run, old, new, people):
@@ -2020,8 +2099,8 @@ def rename_signer(run, old, new, people):
                 s.pop(key, None)
         for key in ("promiseRequest", "evidenceRequest"):
             p.pop(key, None)
-        if (p.get("deleteRequest") or {}).get("role") == old:
-            p["deleteRequest"]["role"] = new
+        if req := p.get("deleteRequest"):
+            req["signers"] = [new if n == old else n for n in req.get("signers", [req.get("role")])]
     evaluate(run, people)
     after = snapshots(run)
     return dict(
@@ -2041,6 +2120,7 @@ PEOPLE = dict(
 # What someone tried when a save was refused.
 REFUSED = dict(
     addPlan="add an experiment",
+    rename="rename the experiment",
     updatePlan="change the plan",
     updateSource="update from the Google Doc",
     archive="delete the experiment",
@@ -2207,10 +2287,15 @@ class Board:
             and r.get("sourceType") != "snapshot"
             and any(p.get("request") for p in r["rows"])
         }
+        people, revoked = profiles(state, actor), revoked_keys(state)
+        for person in people + demo_profiles(state):
+            for old in person["history"]:
+                if old.get("keyid") in revoked:
+                    old["status"] = "Revoked"
         return dict(
             revision=state["revision"],
             runs=state["runs"],
-            people=profiles(state, actor),
+            people=people,
             demoPeople=[
                 dict(
                     p,
@@ -2274,8 +2359,11 @@ class Board:
         channel="CLI",
         owner_session=False,
         via=None,
+        holds=None,
     ):
-        """Keep the account from the trusted transport separate from the operator's claim."""
+        """Keep the account from the trusted transport separate from the operator's claim.
+
+        A gateway says with holds(keyid) that it has the key itself, so nobody checks its ID."""
         account = actor
         identity = "account"
         started = timestamp()
@@ -2399,7 +2487,16 @@ class Board:
                             req.get("account", account) == account,
                             "Only the requester may withdraw.",
                         )
-                    rid = self._apply(state, a, actor, account, admin, profile_owner, check=check)
+                    rid = self._apply(
+                        state,
+                        a,
+                        actor,
+                        account,
+                        admin,
+                        profile_owner,
+                        check=check,
+                        holds=holds,
+                    )
                     if kind in REQUESTING:
                         self._request_due(state, a, rid, actor, account)
                     description = kind
@@ -2434,7 +2531,7 @@ class Board:
                             at=item["at"],
                             actor=actor,
                             action=kind,
-                            message=PEOPLE.get(kind, kind) + " " + item["name"],
+                            message=item["message"],
                         )
                     )
                 if kind == "activity":
@@ -2507,13 +2604,19 @@ class Board:
         kind, rid = a.get("kind"), a.get("run")
         known = isinstance(kind, str) and re.fullmatch("[A-Za-z]{1,32}", kind)
         name = kind if known else "unknown"
+        run = next((r for r in state["runs"] if r["id"] == rid), None)
+        about = [a, a.get("fakeChoice"), a.get("localChoice")]
+        for listed in (a.get("decisions"), a.get("entries")):
+            about += listed if isinstance(listed, list) else []
+        ids = [x.get("id") for x in about if isinstance(x, dict)]
+        ids = ", ".join(p["id"] for p in (run or {}).get("rows", []) if p["id"] in ids)
         state.setdefault("activity", []).append(
             dict(
                 **context,
                 at=timestamp(),
                 action=name,
-                run=rid if any(r["id"] == rid for r in state["runs"]) else None,
-                message="Refused · " + REFUSED.get(name, name),
+                run=run and rid,
+                message="Refused · " + REFUSED.get(name, name) + (f" · {ids}" if ids else ""),
                 # Only our own explanations. Other errors could repeat what was sent.
                 reason=str(exc)[:300] if isinstance(exc, policy.RuleError) else "",
                 failed=True,
@@ -2525,9 +2628,8 @@ class Board:
         """Request signatures in the same transaction as the change that made them due."""
         people = roster(state)
         runs = [r for r in state["runs"] if r["id"] == rid]
-        if a["kind"] in ("approveKey", "editPerson"):
-            known = state["keys"] + demo_profiles(state)
-            name = next(p["name"] for p in known if p["keyid"] == a["keyid"])
+        if a["kind"] in PEOPLE:
+            name = state["directoryHistory"][-1]["name"]
             runs = [
                 r
                 for r in state["runs"]
@@ -2551,6 +2653,7 @@ class Board:
         *,
         automatic=False,
         check=None,
+        holds=None,
     ):
         kind = a["kind"]
         at = timestamp()
@@ -2562,16 +2665,19 @@ class Board:
                 not current.get("archived") or kind == "restore",
                 "Restore the deleted experiment first.",
             )
-            if kind in ("archive", "restore", "updatePlan", "editComment", "deleteComment"):
+            if kind in (
+                *("rename", "archive", "restore"),
+                *("updatePlan", "editComment", "deleteComment"),
+            ):
                 others = [r for r in state["runs"] if r is not current]
-                if kind == "updatePlan" and a.get("title"):
-                    unused_title(others, a["title"])
+                if kind == "rename":
+                    a = dict(a, title=unused_title(others, a["title"]))
                 # People signed this name, so a restored experiment keeps it.
                 taken = [r for r in others if same_title(r, current["title"])]
                 require(
                     kind != "restore" or not taken,
                     f"Another experiment is now called “{current['title']}”. "
-                    "Delete that one first, then restore this one.",
+                    "Rename or delete that one first, then restore this one.",
                 )
                 manage_register(current, a, actor, at, roster(state))
                 return rid
@@ -2612,6 +2718,7 @@ class Board:
                 renamed[old] = new
                 change = dict(
                     action="Renamed fictional profile",
+                    message=f"Changed the name of {old} to {new}",
                     status=person["status"],
                     actor=actor,
                     at=at,
@@ -2703,15 +2810,7 @@ class Board:
                 account,
             )
             return rid
-        if kind in (
-            "upload",
-            "approveKey",
-            "revokeKey",
-            "editPerson",
-            "replaceKey",
-            "removeKey",
-            "deletePerson",
-        ):
+        if kind in PEOPLE:
             old_name = None
             if kind == "upload":
                 require(admin or profile_owner is None, "Administrative enrollment required.")
@@ -2730,51 +2829,53 @@ class Board:
                     in (("Pending",) if kind == "approveKey" else ("Pending", "Approved")),
                     "Check the current key ID and status.",
                 )
+                person["reviews"].append(
+                    dict(actor=actor, at=at, action=kind, before=saved(person))
+                )
                 person["status"] = "Approved" if kind == "approveKey" else "Revoked"
-                person["reviews"].append(dict(actor=actor, at=at, action=kind))
+            if holds and person["status"] == "Pending" and holds(person["keyid"]):
+                person["status"] = "Approved"
+            again = kind == "upload" and person["reviews"]
+            message = PEOPLE["replaceKey" if again else kind] + " " + person["name"]
+            if old_name not in (None, person["name"]):
+                message = f"Changed the name of {old_name} to {person['name']}"
+            if person.get("old"):
+                message = f"Revoked an old key of {person['name']}"
             state.setdefault("directoryHistory", []).append(
                 dict(
                     actor=actor,
                     at=at,
                     action=kind,
+                    message=message,
                     name=person["name"],
                     title=person["title"],
                     keyid=person["keyid"],
                     status=person["status"],
                     previousName=old_name,
                     change=deepcopy(person["reviews"][-1]) if person["reviews"] else None,
+                    **({"old": True} if person.get("old") else {}),
                 )
             )
+            # An old key matters only where it signed. A recorded run may know it by an old name.
+            names = {person.get(k) for k in ("name", "originalName", "numberedName")} | {old_name}
             for r in state["runs"]:
-                if (
-                    r.get("managed")
-                    and not r.get("imported")
-                    and any(
-                        {
-                            person["name"],
-                            old_name,
-                            person.get("originalName"),
-                            person.get("numberedName"),
-                        }.intersection(
-                            specification(p)["names"]
-                            + [
-                                (s.get(k + "Receipt") or {}).get("administrator", "")
-                                for s in p["signers"]
-                                for k in ("promise", "evidence")
-                            ]
-                        )
-                        for p in r["rows"]
-                    )
+                if not r.get("managed") or r.get("imported"):
+                    continue
+                signers = [s for p in r["rows"] for s in p["signers"]]
+                receipts = [
+                    s[k] for s in signers for k in ("promiseReceipt", "evidenceReceipt") if s.get(k)
+                ]
+                here = {s["name"] for s in signers} | {x.get("administrator", "") for x in receipts}
+                if person["public_key"] in [x["public_key"] for x in receipts] or (
+                    not person.get("old") and here & names
                 ):
                     r["revision"] += 1
                     # A recorded run keeps its signatures, except those of a revoked key.
                     if not r.get("runRecord") or kind in ("removeKey", "revokeKey"):
                         r["readyCheck"] = None
-                    message, changed = PEOPLE[kind] + " " + person["name"], {}
-                    if old_name not in (None, person["name"]):
-                        message = f"Changed the name of {old_name} to {person['name']}"
-                        if not r.get("runRecord"):
-                            changed = rename_signer(r, old_name, person["name"], roster(state))
+                    changed = {}
+                    if old_name not in (None, person["name"]) and not r.get("runRecord"):
+                        changed = rename_signer(r, old_name, person["name"], roster(state))
                     event(r, actor, at, kind, message, key=person, **changed)
         elif kind in ("document", "snapshot"):
             rid = secrets.token_hex(12)

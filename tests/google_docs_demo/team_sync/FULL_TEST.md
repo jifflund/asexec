@@ -67,6 +67,12 @@ is being worked on. Work on one must never change another.
 
 John leads and has Administrator. Mary and the fake people each do their own part.
 
+A new workspace starts with seven fake people, one for each role in the team: CEO, CTO, Experiment
+Lead, Safety Reviewer, Infrastructure Lead, Run Owner and Backup Run Owner. No real person is in it
+and nobody from outside the team. Afterwards People holds only them and whoever someone added. An
+import adds nobody, whatever names the plan has. What a partner must agree to is a promise of the
+person in the team who has to get it.
+
 ## Check every action five ways
 
 Do this after **every** change: each add, edit, delete, signature, decline, comment, piece of
@@ -102,7 +108,8 @@ Must be true:
 - The person is in the database, in `list_people` and on the People page, with that name and title.
 - They can sign at once. Nobody is asked to choose a key file.
 - The same name again is refused, in both.
-- A title changed in one shows in the other. **People history** shows each change, who and when.
+- A title changed in one shows in the other. **People history** shows each change once, with who
+  and when. Adding a person is one entry, not an entry for the person and one for the key.
 - A person removed in one is gone in the other. People history still shows them.
 - With **Admin: Off** you can change your own name, title and key, and nobody else's.
 - An agent's code opens MCP and is refused by the dashboard, which says so.
@@ -138,11 +145,13 @@ saves a few promises.
 Must be true for every promise:
 
 - It has an ID, a title, at least one thing to do, a deadline and a reason.
-- It names the proof, unless signing is the proof.
+- It names the proof, unless signing is the proof. If a part is needed only sometimes, the proof says
+  when. "Any new label" is a fault, because someone who forgot it would still look finished.
 - It has at least one signer. If a job has nobody, it is left open with a note that says so.
 - It points to a real passage in the plan.
 - No two promises say the same thing. No numbered section of the plan is left out.
-- The promises are numbered P1, P2, P3 and so on, with no number skipped.
+- The promises are numbered P1, P2, P3 and so on, with no number skipped, also if the plan has labels
+  such as P7 of its own. No draft number is left in any text.
 
 ### 4 · Read the promises as an agent
 
@@ -188,13 +197,31 @@ Do this after signing, so a wrong reset is visible.
 | --- | --- |
 | Edit the wording of a signed promise | Only that one needs signing again. All others keep their signatures |
 | Add a promise | It gets the next ID and only it needs signing |
-| Ask to delete it, then decline | It stays |
-| Ask to delete it, then withdraw | It stays |
-| Ask to delete it, then approve | It is gone from the list. **Edited & deleted** keeps its text, reason, who and when |
-| Delete a promise whose signers have no key | It is gone at once. Nobody has to approve what nobody could sign |
 | Add, change and remove a comment | Each is in history with who and when. No signature changes |
+| Rename the experiment, from a Doc or from pasted text | Every signature and all evidence stay. Everyone sees the new name. History has the old and new name, who and when |
+| Give it a name that another experiment has | Refused. Nothing changes |
+| Sign a request that was read before the rename | The signature counts |
 
-Every one of these can be done completely in the dashboard and completely over MCP.
+**Deleting a promise.** Only people who signed it have a say. Use a promise with three signers.
+John deletes it each time, with a reason.
+
+| Situation | What happens | Must be true |
+| --- | --- | --- |
+| Nobody signed, Admin on | Gone at once | No request and no waiting. Everyone else's work stays |
+| Nobody signed, Admin off | Its signers are asked | It stays until they approve. Over MCP, Admin is always on |
+| John and Mary signed, the third did not | John and Mary are asked, the third is not | It stays and blocks the run. The page and MCP name who still has to approve |
+| The same, and John approves | Mary is still asked | One approval is not enough |
+| The same, and Mary declines | It stays | John's and Mary's signatures on the promise still count |
+| John asks again, then withdraws | It stays | Nobody has to approve any more |
+| Edit the wording, then delete before anyone signs again | John and Mary are asked | Editing first is no way around them |
+| Both approve | Gone from the list | **Edited & deleted** keeps its text, the reason, who asked, who approved and when |
+| No signer has a key | Gone at once | Nobody has to approve what nobody could sign |
+
+Editing works the same way. An edit needs no approval, and whoever signed the old wording signs
+the new one.
+
+Every one of these can be done completely in the dashboard and completely over MCP. Only Admin
+off is a dashboard setting.
 
 **Two people at once.** Mary saves something while John has a window open.
 
@@ -315,7 +342,12 @@ Read all of it, not a sample.
 - The same is true for each promise's own history, People history and Workspace activity. Clicks
   and reads only show there when asked for.
 - One change has one time: in the history, in **Edited & deleted** and on the promise itself.
-- Count the actions this test took. Every one has its entry, including the refused ones.
+- Count the actions this test took. Every one has its entry, including the refused ones. A refusal
+  about a promise names the promise.
+- **Export audit** has every action exactly once: changes, signatures, evidence, comments, people,
+  keys, switches and refused attempts. Each has who, when, from where and why, and the whole old and
+  new text. It has no clicks, no copies of unchanged promises and nothing twice. `export_audit` gives
+  the same entries. Compare it with the database, not with the screen.
 - The short history an agent reads says who, what, when, from where and why, with the old and new
   text. One page is short enough to read at once.
 - Ask the selected assistant over MCP, in plain words, who changed one promise, when and why, and who added its
@@ -328,6 +360,8 @@ Delete it with a reason, find it under Deleted, and restore it. Its signatures a
 unchanged. Both actions show who and when, and the Deleted list does too. Its name can be reused
 while it is deleted. It cannot be restored beside a new experiment with that name.
 
+Rename it once more, now that it is finished. It is still **All done**.
+
 ### 19 · People change afterwards
 
 Do this last, on the finished experiments and on one that has no run yet.
@@ -339,9 +373,13 @@ Do this last, on the finished experiments and on one that has no run yet.
 | New key | Their signatures are needed again | Still **All done** |
 | Person deleted | Their promises need a new signer | Still **All done** |
 | Key revoked | Every signature made with that key stops counting | No longer complete if that key signed it, and it says why. What an Administrator signed for that person still counts |
+| Old key revoked, one that was replaced before | Signatures made with the current key stay | The same as for a revoked key. The warning names these experiments first |
 
-Must be true both ways, and each change is in People history with who, what and when. After a
-corrected name the person's own sign-in still works and shows the new name.
+An old key is revoked on the person's page under **Advanced · old keys**, which is closed at first
+and needs Admin. Over MCP send `removeKey` with only its `keyid`.
+
+Must be true both ways, and each change is one entry in People history with who, what and when.
+After a corrected name the person's own sign-in still works and shows the new name.
 
 Then the hard case. Record a run, and let one signer leave before they signed their evidence.
 
@@ -363,7 +401,7 @@ something, then find the promise. Then take each promise and ask:
 | Is it true to the plan? | It adds a duty, number or person the plan does not have, or softens one it does |
 | Is it the right person? | The signer is not the one the plan makes responsible |
 | Is it the right time? | Proof is due after the run for something that must be safe before it |
-| Is the proof right? | The proof would exist even if the promise was broken |
+| Is the proof right? | The proof would exist even if the promise was broken, or lets someone skip a part without saying so |
 | Could a new colleague do it? | They would have to ask what it means |
 
 Quote the plan for every fault. Without a quote it is an opinion, not a fault. Judge each Doc by

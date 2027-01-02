@@ -89,7 +89,7 @@ bash tests/google_docs_demo/team_sync/run.sh UI --short
 
 | Practice case | Roles | Promises | Promise signatures | Before evidence signatures | After evidence signatures | MCP / UI checkpoints |
 |---|---:|---:|---:|---:|---:|---:|
-| [Full C1–C10](full.json) | 8 | 15 | 22 | 11 | 6 | 45 / 60 |
+| [Full C1–C10](full.json) | 7 | 15 | 22 | 11 | 6 | 45 / 60 |
 | [Short STOP check](short.json) | 1 | 2 | 2 | 1 | 1 | 10 / 12 |
 
 The short case uses 8 seconds against a 10-second limit. The full case divides

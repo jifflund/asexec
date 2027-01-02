@@ -15,7 +15,6 @@ import runpy
 import stat
 import subprocess
 import sys
-import threading
 import time
 
 import manifest_data as d
@@ -948,14 +947,16 @@ def test_a_json_file_may_be_a_pipe(tmp_path, monkeypatch, key, cmd, flag):
     }.get(flag, {"from": "a pipe"})
     monkeypatch.chdir(tmp_path)
     (tmp_path / "plan.md").write_text("plan\n")
-    path, out = tmp_path / "pipe", tmp_path / "out.json"
-    os.mkfifo(path)
-    writer = threading.Thread(target=lambda: path.write_text(json.dumps(value)), daemon=True)
-    writer.start()
+    out = tmp_path / "out.json"
+    # The pipe is full and closed before it is read. With a named pipe and a thread, macOS now and
+    # then never tells the reader that the writer is gone, and the test hangs.
+    read, write = os.pipe()
     try:
-        assert run(*_build_args_with_file(cmd, flag, key, path, out)) == 0
+        with os.fdopen(write, "w") as f:
+            json.dump(value, f)
+        assert run(*_build_args_with_file(cmd, flag, key, f"/dev/fd/{read}", out)) == 0
     finally:
-        writer.join(timeout=10)
+        os.close(read)
     assert out.exists()
 
 
