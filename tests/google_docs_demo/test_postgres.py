@@ -407,3 +407,46 @@ def test_restore_quarantine(database, monkeypatch):
         for table in ("challenge", "session", "switched"):
             assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
     restored.enrollment.invite(person, "Alex", "Reviewer", "alex@example.invalid", "three")
+
+
+def test_enrolled_owner_cannot_bypass_device_authorization(database):
+    gateway = team.Gateway(database, ORIGIN)
+    person, cookie, code, key = owner(gateway)
+    with TestClient(gateway.app(), base_url=ORIGIN) as client:
+        headers = {
+            "Authorization": "Bearer " + code,
+            "Accept": "application/json, text/event-stream",
+        }
+        assert client.get("/board", headers=headers).status_code == 401
+        client.cookies.set(gateway.cookie, cookie)
+        rpc = dict(jsonrpc="2.0", id=1, method="tools/list")
+        assert client.post("/mcp", json=rpc).status_code == 401
+        result = client.post("/mcp", headers=headers, json=rpc).json()["result"]
+        tools = {tool["name"]: tool for tool in result["tools"]}
+        assert {"invite_person", "cancel_invitation", "list_invitations"} <= tools.keys()
+        assert "fakeChoice" not in json.dumps(tools)
+        assert "forSigner" not in json.dumps(tools["submit_signature"]["inputSchema"])
+        assert "publish" not in json.dumps(tools["manage_experiment"]["inputSchema"])
+        assert "upload" not in json.dumps(tools["manage_people"]["inputSchema"])
+        browser = {"Origin": ORIGIN, "X-AsExec": "dashboard"}
+        for path in ("/login", "/switch"):
+            assert client.post(path, headers=browser, json={}).status_code == 404
+        for action in (
+            dict(kind="decide", fakeChoice={}),
+            dict(kind="decide", forSigner="Somebody", administrator=True),
+            dict(kind="upload", name="Another", file=device(), title="Lead", revision=0),
+            dict(kind="deletePerson", keyid=key["keyid"], status="Approved", revision=1),
+        ):
+            action["operationId"] = uuid.uuid4().hex
+            assert client.post("/board", headers=browser, json=action).status_code == 409
+        assert gateway.enrollment.valid(person)
+        assert [p["keyid"] for p in call(client, code, "list_people")["people"]] == [key["keyid"]]
+        # Origin and Host are checked before processing or rotating credentials.
+        for override in ({"Origin": "https://elsewhere.invalid"}, {"Host": "elsewhere.invalid"}):
+            assert client.post("/agent", headers=browser | override, json={}).status_code == 403
+        fresh = "ax_" + secrets.token_urlsafe(32)
+        assert client.post(
+            "/agent", headers=browser, json={"fingerprint": fingerprint(fresh)}
+        ).is_success
+        assert client.post("/mcp", headers=headers, json=rpc).status_code == 401
+        assert call(client, fresh, "list_people")["people"]

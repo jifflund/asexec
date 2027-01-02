@@ -52,3 +52,12 @@ Use exactly one value for applies.
 
 Before returning, check both directions. Every duty must be covered exactly
 once, and every promise must be justified by its cited plan text.
+
+For each proposed row, try to construct a case where its proof looks sufficient but
+the control failed. Repair that loophole using the plan's requirements. In particular,
+check defaults, alternatives, repeats, continuous duties and exceptions separately.
+If a subset of a duty is conditional, keep its negative case local to that condition.
+An uneventful run never excuses the unconditional part. Keep explicit record retention
+as an action when it is itself a duty. If the plan leaves the performer unnamed,
+distinguish the assigned member's responsibility to check from the original duty.
+Never give a role additional powers or duties to make an assignment easier.

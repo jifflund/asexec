@@ -184,6 +184,20 @@ def combine_proposals(original, revisions):
         updates = {k: v for k, v in proposed.items() if v != base.get(k)}
         removed = base.keys() - proposed.keys()
         metadata = {k: v for k, v in revision.items() if k != "promises" and v != original[k]}
+        # Standalone corrections to existing promises can survive disagreement
+        # on a different promise. Keep the first complete correction to a disputed
+        # row. Insertions, removals and merges still travel as one atomic patch.
+        if not removed and proposed.keys() == base.keys():
+            for pid, proposal in updates.items():
+                if pid not in rows:
+                    continue
+                fields = {k: v for k, v in proposal.items() if v != base[pid][k]}
+                if all(rows[pid][k] in (base[pid][k], v) for k, v in fields.items()):
+                    rows[pid] = rows[pid] | fields
+            for key, value in metadata.items():
+                if combined[key] == original[key]:
+                    combined[key] = value
+            continue
         if any(rows.get(k) not in (None, base[k]) for k in removed) or any(
             combined[k] not in (original[k], v) for k, v in metadata.items()
         ):

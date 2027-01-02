@@ -48,9 +48,9 @@ event. Never write filler about ensuring safety, quality or compliance.
 Plain words
 - Say it as you would to a colleague out loud. Work out what each formal phrase asks a person to
   physically do, decide or check, and write that.
-- Compare every line with its source. If a run of three or more words matches, reword it, unless
-  it is a name, a number, a listed item or a term the signer needs. Plans are written formally,
-  and copied wording is the main reason promises are hard to read.
+- Compare every line with its source. Keep clear wording, exact names, numbers, lists and
+  terms the signer needs. Rewrite formal wording when it obscures a required action.
+  Never substitute a near synonym that changes what the signer must do.
 - An abstract noun, such as a state, a right or a process, hides an action. Say the action.
 - Turn nouns made from verbs back into actions. "Perform verification of" is "check".
 - Replace vague words with what the plan means by them. If a word could mean two things, pick

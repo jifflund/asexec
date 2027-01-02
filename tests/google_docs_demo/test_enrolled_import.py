@@ -426,3 +426,17 @@ def test_reviewer_cannot_hide_an_invalid_edit_behind_unchanged(register, monkeyp
     run = import_plan(register)
     assert next(calls) == run["agentReview"]["passes"] == 6
     assert run["rows"][0]["signers"][0]["name"] == "Owner"
+
+
+def test_disagreement_on_one_existing_row_keeps_unrelated_corrections():
+    initial = dict(promises=[dict(id="P1", text="A"), dict(id="P2", text="B")], issues=[])
+    edit = deepcopy(initial)
+    edit["promises"][0]["text"] = "First fix"
+    edit["issues"] = ["First issue"]
+    conflict = deepcopy(initial)
+    conflict["promises"][0]["text"] = "Other wording"
+    conflict["promises"][1]["text"] = "Unrelated fix"
+    conflict["issues"] = ["Different issue"]
+    result = reviews.combine_proposals(initial, [edit, conflict])
+    assert [r["text"] for r in result["promises"]] == ["First fix", "Unrelated fix"]
+    assert result["issues"] == edit["issues"]
