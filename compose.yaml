@@ -8,7 +8,9 @@ services:
       - pg-secrets:/admin
       - app-secrets:/app
   db:
-    image: postgres:17-alpine
+    build:
+      context: .
+      target: database
     restart: unless-stopped
     depends_on:
       init:
@@ -20,10 +22,14 @@ services:
     volumes:
       - pg-secrets:/run/admin:ro
       - pg-data:/var/lib/postgresql/data
-      - ./docker/init-db.sh:/docker-entrypoint-initdb.d/10-asexec.sh:ro
     networks: [database]
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "asexec"]
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -h 127.0.0.1 -U postgres -d asexec &&
+          PGPASSWORD="$$(cat /run/admin/password)"
+          psql -w -h 127.0.0.1 -U asexec -d asexec -qAtc 'SELECT 1' >/dev/null
       interval: 3s
       timeout: 3s
       retries: 20

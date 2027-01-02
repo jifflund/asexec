@@ -1,3 +1,6 @@
+FROM postgres:17-alpine AS database
+COPY --chmod=0555 docker/init-db.sh /docker-entrypoint-initdb.d/10-asexec.sh
+
 FROM python:3.13-slim AS base
 WORKDIR /opt/asexec
 ENV PATH="/opt/asexec/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/home/asexec

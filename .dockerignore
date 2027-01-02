@@ -14,3 +14,4 @@
 !examples/google_docs_demo/*.md
 !examples/google_docs_demo/plan.txt
 !docker/*.py
+!docker/init-db.sh

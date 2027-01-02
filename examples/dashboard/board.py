@@ -1243,7 +1243,10 @@ def evaluate(run, people):
         for s in p["signers"]:
             if s["packets"] and people[s["name"]].get("left"):
                 name = display_name(people, s["name"])
-                problems.append(f"{p['id']} · {name} has no key, so an administrator signs")
+                if enrolled():
+                    problems.append(f"{p['id']} · {name} left the workspace and cannot sign")
+                else:
+                    problems.append(f"{p['id']} · {name} has no key, so an administrator signs")
     run["post"] = bool(run["pre"] and after and run.get("finished"))
     run["simulationComplete"] = bool(
         run["demo"] and run["pre"] and after and run.get("runRecord") and not run.get("finished")
@@ -1649,7 +1652,9 @@ def decide(run, a, people, at, actor, *, admin=False):
         verifier = people[item["name"]]
         require(
             not verifier.get("left"),
-            f"{item['name']} has no key any more. An administrator can sign for them.",
+            f"{item['name']} left the workspace and cannot sign."
+            if enrolled()
+            else f"{item['name']} has no key any more. An administrator can sign for them.",
         )
         signed_at = field(item.get("signedAt"), 40)
         instant = datetime.fromisoformat(signed_at)
