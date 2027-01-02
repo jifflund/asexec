@@ -19,7 +19,7 @@ from starlette.testclient import TestClient
 
 from asexec import keys
 from asexec.canonical import serialize_canonical
-from examples.dashboard import board, storage, team
+from examples.dashboard import board, screens, storage, team
 from examples.dashboard.access import Access
 from examples.google_docs_demo import policy, reviews
 
@@ -740,6 +740,82 @@ def test_agents_get_short_answers(gateway):
             assert (s["name"], s["status"], s["at"]) == (t["name"], t["status"], t["at"])
 
 
+def test_short_answers_keep_the_old_state(gateway):
+    """Every change shows what it replaced, also a title, a source or the plan itself."""
+    person = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+    run = gateway.change(person, plan(), "MCP")
+
+    def do(kind, **kw):
+        stamp = dict(revision=state()["revision"], operationId=uuid.uuid4().hex)
+        gateway.change(person, dict(kind=kind, run=run, **stamp) | kw, "MCP")
+
+    def state():
+        return gateway.view(person)["runs"][0]
+
+    def items(screen):
+        return gateway.tool(person, "get_screen", dict(screen=screen, run=run, limit=100))["items"]
+
+    was = state()["rows"][1]
+    do("edit", id="P2", title="Read the logs", reason="Plainer")
+    old = items("changes")[-1]
+    assert (old["summary"], old["clauses"]) == (was.get("summary"), was["clauses"])
+    assert old["after"]["summary"] == "Read the logs" and "original" not in old
+    text = state()["sourceText"]
+    do("updatePlan", source=text + "\nKeep the logs for a year.", reason="New rule")
+    assert items("history")[-2]["planText"] == dict(removed=[], added=["Keep the logs for a year."])
+    do("updatePlan", title="Renamed", reason="Better name")
+    renamed = next(e for e in items("history")[::-1] if e["kind"] == "updatePlan")
+    assert renamed["title"] == "Renamed" and "planText" not in renamed
+    # An old import kept one promise per entry, without our fields. It must not break the page.
+    old = dict(seq=1, at="2026-01-01T00:00:00+00:00", actor="Ann", message="Saved")
+    row = dict(id="P1", commitment="Check it", actors=["Ann"])
+    assert screens.brief_event(old | dict(before=row, after=row | dict(actors=["Bo"])))[
+        "changed"
+    ] == {"P1": dict(signers=dict(was=["Ann"], now=["Bo"]))}
+    assert screens.brief_event(old | dict(before=[row])) == old
+
+
+def test_two_people_and_one_comment(gateway):
+    """The second change of one comment is refused. An edit of its promise is no reason."""
+    person = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+    run = gateway.change(person, plan(), "MCP")
+
+    def state():
+        return gateway.view(person)["runs"][0]
+
+    def do(kind, **kw):
+        stamp = dict(revision=state()["revision"], operationId=uuid.uuid4().hex)
+        gateway.change(person, dict(kind=kind, run=run, **stamp) | kw, "MCP")
+
+    def stops(what, kind, **kw):
+        with pytest.raises(ValueError, match=f"Fake CEO {what} while you had this open"):
+            do(kind, **kw)
+
+    do("comment", id="P1", note="First")
+    do("comment", id="P2", note="Second")
+    first, second = (c["seq"] for c in state()["currentComments"])
+    seen = state()["revision"]
+    do("edit", id="P1", reason="Clearer.", text="Approve the whole plan.")
+    mine = dict(revision=seen, id="P1", commentSeq=first, reason="Typo")
+    do("editComment", note="Mine", **mine)
+    stops("changed this comment", "editComment", note="Theirs", **mine)
+    stops("changed this comment", "deleteComment", **mine)
+    do("deleteComment", revision=seen, id="P2", commentSeq=second, reason="Done")
+    assert [c["reason"] for c in state()["currentComments"]] == ["Mine"]
+    # Nobody deletes an experiment or replaces its plan over a promise they never saw.
+    seen = state()["revision"]
+    do("add", text="Call the site.", phase="approval", names="Fake CEO")
+    added = state()["rows"][-1]["id"]
+    stops(f"added {added}", "archive", revision=seen, reason="Old")
+    stops(f"added {added}", "updatePlan", revision=seen, reason="New", title="Other")
+    # Asking for one signature is not about another promise. Evidence is no part of the plan.
+    seen = state()["revision"]
+    do("edit", id="P1", reason="Shorter.", text="Approve it.")
+    about = dict(kind="request", phase="before", accept=True, evidenceIds=["P2"], revision=seen)
+    with pytest.raises(ValueError, match="Record the evidence first"):
+        do(**about)
+
+
 def test_evidence_removal_and_new_plan(gateway):
     person = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
     run = gateway.change(person, plan(), "MCP")
@@ -944,6 +1020,10 @@ def test_mcp_link_updates_the_browser_and_checks_authorization(tmp_path, monkeyp
         source=SOURCE + "\nC3 New.",
         reason="Added clause",
     )
+    # Without the revision nobody could tell whether a promise was added meanwhile.
+    with pytest.raises(ValueError, match="revision"):
+        update(**action, operationId="blind")
+    action["revision"] = saved["revision"]
     assert update(**action, operationId="saved")["run"] == other
     with pytest.raises(ValueError, match="No open"):
         update(**action, operationId="stale")
@@ -969,6 +1049,7 @@ def test_names_are_unique_until_deleted(gateway):
     # Two pasted copies of one plan also need the experiment ID.
     saved = board.lookup(gateway.view(person)["runs"], second)
     update = dict(previousPlan=saved["plan"], source=SOURCE + "\nC3 New.", reason="Added")
+    update["revision"] = saved["revision"]
     with pytest.raises(policy.RuleError, match="Add run"):
         act("updatePlan", **update)
     assert act("updatePlan", **update, run=second) == second
@@ -1056,6 +1137,19 @@ def test_your_key_signs_on_this_computer_only_for_your_click(mine, tmp_path):
             person, action(payload=changed) | dict(operationId="changed"), "team browser"
         )
     assert waiting(gateway, person, rid, "P1", "Morgan")[1]["status"] != "approved"
+    # Someone edits another promise at the very moment of the click.
+    live = gateway.board.waiting
+
+    def busy(*args):
+        request = live(*args)
+        gateway.board.waiting = live
+        now = gateway.view(person)["runs"][0]["revision"]
+        edit = dict(kind="edit", id="P2", reason="Plainer", text="Read the logs.")
+        stamp = dict(operationId="edit", run=rid, revision=now)
+        gateway.change(other, edit | stamp, "MCP")
+        return request
+
+    gateway.board.waiting = busy
     gateway.change(person, action(), "team browser")
     gateway.change(person, action(), "team browser")  # A repeated click changes nothing.
     assert waiting(gateway, person, rid, "P1", "Morgan")[1]["status"] == "approved"
@@ -1264,5 +1358,5 @@ def test_nobody_waits_for_other_peoples_signatures(gateway):
     do(ceo, "verifyPre")
     assert not run()["readyCheck"] and not run()["pre"]
     assert any(b.startswith("P4") for b in run()["blockers"])
-    with pytest.raises(policy.RuleError, match="Verify readiness"):
+    with pytest.raises(policy.RuleError, match="Not ready to run yet"):
         do(ceo, "beginPost", reference="Run 1", finished=board.timestamp())

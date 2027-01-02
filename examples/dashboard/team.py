@@ -810,9 +810,9 @@ TOOLS = {
         ("updateSource", "updatePlan", "archive", "restore", "publish"),
         "Promises follow a linked Google Doc automatically about a minute after the last edit. "
         "To update at once use updateSource with url and operationId only. "
-        "For pasted text use updatePlan with previousPlan (old plan hash), source and reason. "
-        "Both match one open experiment by source and reset signatures and evidence. If several "
-        "experiments use the source, add run, the experiment ID. "
+        "For pasted text use updatePlan with previousPlan (old plan hash), revision, source and "
+        "reason. Both match one open experiment by source and reset signatures and evidence. If "
+        "several experiments use the source, add run, the experiment ID. "
         "updateSource replaces promises for review. If the Doc is unchanged and the "
         "user wants the promises written again, add redraft=true. Ask first if any are signed. "
         "For a title change use "

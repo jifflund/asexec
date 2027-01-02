@@ -342,10 +342,6 @@ def doc_id(url):
     return found[1]
 
 
-def source_token(run):
-    return digest([run["id"], run["revision"], run["plan"]])
-
-
 def follows_doc(run):
     """Promises follow a linked Doc until the run is recorded."""
     return bool(
@@ -403,11 +399,8 @@ def resolve_source(runs, action):
         "Several open experiments use this source. Add run, the experiment ID. No changes made.",
     )
     run = matches[0]
-    require(
-        "sourceToken" not in action or action["sourceToken"] == source_token(run),
-        "The linked experiment changed. Reopen the plan and try again.",
-    )
-    return dict(action, run=run["id"], revision=action.get("revision", run["revision"]))
+    require(linked or action.get("revision"), "Add the revision from list_experiments.")
+    return dict(action, run=run["id"], revision=action.get("revision") or run["revision"])
 
 
 def event(run, actor, at, kind, message, **extra):
@@ -424,50 +417,73 @@ def event(run, actor, at, kind, message, **extra):
     )
 
 
+def later(run, seen):
+    """What was saved after this revision, newest first. Older versions did not number it."""
+    at = run["revision"]
+    for e in reversed(run["events"]):
+        at = e.get("revision", at)
+        if at <= seen:
+            return
+        yield e
+        # Every save has one entry of its own. These only come with it.
+        if e.get("kind") not in ("decision", "approval") and not (
+            e.get("kind") in ("verifyPre", "verifyPost") and e.get("automatic")
+        ):
+            at -= 1
+
+
+# What these entries did, as a person would say it.
+TO_PROMISE = dict(
+    edit="edited",
+    delete="asked to delete",
+    withdrawDelete="withdrew the deletion of",
+    result="saved evidence for",
+    deleteEvidence="removed the evidence of",
+)
+TO_ALL = dict(beginPost="recorded the run", archive="deleted the experiment", restore="restored it")
+# These cannot undo or hide what someone else just did.
+HARMLESS = ("add", "restore", "publish", "checkSource", "verifyPre", "verifyPost")
+
+
+def clash(e, a):
+    """What this entry did to the very thing someone is about to change, if anything."""
+    kind, did = a["kind"], e.get("kind")
+    noted = kind in ("comment", "editComment", "deleteComment")
+    if did in ("extract", "updateSource") or (did == "updatePlan" and not noted):
+        return "changed the plan"  # P2 may be another promise now.
+    if kind in ("editComment", "deleteComment"):
+        same = did in ("editComment", "deleteComment") and e["commentSeq"] == a["commentSeq"]
+        return "changed this comment" if same else None
+    if did in ("add", "decide"):
+        before, after = set(e.get("before") or ()), set(e.get("after") or ())
+        what, ids = ("added", after - before) if did == "add" else ("deleted", before - after)
+    else:
+        what, ids = TO_PROMISE.get(did), {e.get("id")} if did in TO_PROMISE else set()
+    mine = {a["id"]} if a.get("id") else set(a.get("evidenceIds") or [])
+    mine |= {x["id"] for x in [*(a.get("entries") or []), *(a.get("decisions") or [])]}
+    if mine:
+        ids &= mine if what == "deleted" or kind != "comment" else set()
+    elif kind in HARMLESS:
+        return None
+    elif kind == "request" and a.get("phase") == "promise" and "evidence" in (what or ""):
+        return None
+    elif did in TO_ALL and (did != "beginPost" or e.get("runRecord")):
+        return TO_ALL[did]
+    return f"{what} {', '.join(sorted(ids))}" if ids else None
+
+
 def unchanged(run, a):
     """Many people work at once. Refuse a save only if what it is about has changed since.
 
-    Signatures, comments, evidence and edits on other promises never stand in the way."""
+    Signatures, comments, keys and work on other promises never stand in the way."""
     seen = a["revision"]
-    if seen == run["revision"]:
-        return
-    require(isinstance(seen, int) and seen < run["revision"], "Read the experiment again first.")
-    kind = a["kind"]
-    mine = {a["id"]} if a.get("id") else {e["id"] for e in a.get("entries") or []}
-    mine |= {d["id"] for d in a.get("decisions") or []}
-    for e in reversed(run["events"]):
-        # Events saved by older versions have no revision, so nobody can tell.
-        at = e.get("revision", seen + 1)
-        if at <= seen:
-            return
-        if "revision" not in e:
-            touched = mine or {run["title"]}
-        elif e["kind"] in ("edit", "delete", "withdrawDelete", "result", "deleteEvidence"):
-            touched = {e["id"]}
-        elif e["kind"] == "decide":
-            touched = e["before"].keys() - e["after"].keys()
-        elif e["kind"] in ("editComment", "deleteComment"):
-            touched = {run["title"]} if e["commentSeq"] == a.get("commentSeq") else set()
-        elif e["kind"] in QUIET:
-            continue
-        else:
-            touched = mine or {run["title"]}
-        if mine:
-            touched = touched & mine
-        elif kind in ("add", "editComment", "deleteComment"):
-            touched = touched & {run["title"]}
-        if touched and kind != "comment":
-            did = "deleted" if e["kind"] == "decide" else "changed"
+    require(isinstance(seen, int) and seen <= run["revision"], "Read the experiment again first.")
+    for what, e in ((clash(e, a), e) for e in later(run, seen)):
+        if what:
             raise policy.RuleError(
-                f"{e['actor']} {did} {', '.join(sorted(touched))} while you had it open. "
+                f"{e['actor']} {what} while you had this open. "
                 "Copy anything you typed, close this and open it again."
             )
-
-
-# These leave the wording and evidence of every promise as they were.
-QUIET = {
-    *("comment", "add", "decision", "request", "approval", "verifyPre", "verifyPost", "wording"),
-}
 
 
 def same_request(ours, theirs):
@@ -944,7 +960,7 @@ def messages(run, people, link=None):
     result = {}
     for name, (kind, ids) in todo.items():
         if kind == "delete":
-            task, button = f"decide whether to delete {ids[0]}", "Review deletion"
+            task, button = f"decide whether to delete {', '.join(ids)}", "Review deletion"
         else:
             noun = "promise" if kind == "promise" else "evidence item"
             button = f"Sign {len(ids)} {noun}" + "s" * (len(ids) > 1)
@@ -979,7 +995,7 @@ def make_row(pid, text, phase, names, need, clauses, *, unassigned=False):
         and (names or unassigned)
         and all(isinstance(n, str) for n in names)
         and len(names) == len({n.strip().casefold() for n in names}),
-        "Choose a phase and distinct required signers.",
+        "Choose when it is due and at least one signer. Name each signer once.",
     )
     return dict(
         id=pid,
@@ -1000,7 +1016,7 @@ def request_id(actor, at):
 # Actions that can leave signatures due. Declined items wait for an edit or an explicit request.
 REQUESTING = {
     *("snapshot", "addPlan", "extract", "add", "edit", "revise", "updateSource", "updatePlan"),
-    *("restore", "withdrawDelete", "decide", "result", "approveKey"),
+    *("restore", "delete", "withdrawDelete", "decide", "result", "approveKey"),
 }
 
 
@@ -1041,7 +1057,8 @@ def ask(run, a, actor, at, people):
     phase = a["phase"]
     require(phase in ("promise", "before", "post"), "Unknown signature phase.")
     require(
-        not run.get("runRecord") or phase == "post", "Decisions made before the run are frozen."
+        not run.get("runRecord") or phase == "post",
+        "The run is recorded. Signatures from before it can no longer change.",
     )
     rows = [p for p in run["rows"] if phase == "promise" or p["phase"] == phase]
     if "evidenceIds" in a:
@@ -1058,7 +1075,8 @@ def ask(run, a, actor, at, people):
     require(a.get("accept") is True and rows, "Review and accept the list first.")
     kind = "promise" if phase == "promise" else "evidence"
     if kind == "evidence":
-        require((phase == "post") == bool(run.get("runRecord")), "Check the run stage.")
+        for p in rows:
+            on_time(run, p)
         recorded = [p for p in rows if p["note"] and p.get("record")]
         require(
             recorded and ("evidenceIds" not in a or recorded == rows), "Record the evidence first."
@@ -1149,7 +1167,10 @@ def credit(run):
             and (
                 e["kind"] == "decision" and e["at"] == old["at"]
                 if old["new"] is None
-                else e["kind"] == "edit" and datetime.fromisoformat(e["at"]) >= at
+                else e["kind"] == "edit"
+                and datetime.fromisoformat(e["at"]) >= at
+                and (e.get("before") or {}).get(old["id"], {}).get("text") == old["text"]
+                and (e.get("after") or {}).get(old["id"], {}).get("text") == old["new"]
             )
         )
         old["actor"] = next(found, None)
@@ -1160,6 +1181,21 @@ def need_admin(admin, name):
         admin,
         f"Turn on Administrator at the top right to sign for {name}, then choose Sign for again.",
     )
+
+
+def signable(run, p, person, kind):
+    """This request as it reads now, then as it read before edits to other promises.
+
+    Such an edit renumbers the register and nothing else, so a signature made meanwhile counts."""
+    asked = datetime.fromisoformat(p[kind + "Request"]["at"])
+    versions = [(run["version"], register(run))]
+    for e in reversed(run["events"]):
+        if datetime.fromisoformat(e["at"]) < asked:
+            break
+        if e.get("register"):
+            versions.append((e["version"], e["register"]))
+    for version, known in dict.fromkeys(versions):
+        yield packet(run, p, person, kind, known, version)
 
 
 def decide(run, a, people, at, actor, *, admin=False):
@@ -1198,14 +1234,15 @@ def decide(run, a, people, at, actor, *, admin=False):
         signer = next((s for s in p["signers"] if s["name"] == name), None) if p else None
         if not signer or kind not in signer["packets"]:
             unchanged(run, a)
-        require(signer and kind in signer["packets"], "No pending request for that signer.")
+        require(
+            signer and kind in signer["packets"],
+            f"Nothing to sign for {name} on {item['id']}. It may already be signed.",
+        )
         require(
             kind != "evidence" or signer["status"] == "approved", "Sign the promise itself first."
         )
-        payload = signer["packets"].pop(kind)
+        del signer["packets"][kind]
         verifier = people[item["name"]]
-        if target:
-            payload = administrator_packet(payload, verifier)
         signed_at = field(item.get("signedAt"), 40)
         instant = datetime.fromisoformat(signed_at)
         require(
@@ -1215,7 +1252,6 @@ def decide(run, a, people, at, actor, *, admin=False):
             "Check the signing clock and request time.",
         )
         receipt = dict(
-            payload=payload,
             signature=field(item["signature"], 128),
             decision=item["decision"],
             at=signed_at,
@@ -1224,7 +1260,11 @@ def decide(run, a, people, at, actor, *, admin=False):
             public_key=verifier["public_key"],
             **(dict(administrator=actor, forSigner=target) if target else {}),
         )
-        if not valid(receipt, verifier, payload):
+        for payload in signable(run, p, people[name], kind):
+            receipt["payload"] = administrator_packet(payload, verifier) if target else payload
+            if valid(receipt, verifier, receipt["payload"]):
+                break
+        else:
             unchanged(run, a)
             raise policy.RuleError("Signature failed. Check signer, request and version.")
         if kind == "delete":
@@ -1252,11 +1292,22 @@ def decide(run, a, people, at, actor, *, admin=False):
         )
 
 
-def record(run, p, a, actor, at, people):
+def on_time(run, p):
+    """Evidence belongs before or after the run, as its promise says."""
+    done = run.get("runRecord")
+    require(p["phase"] != "approval", f"{p['id']} needs no evidence. Signing it is enough.")
     require(
-        p["phase"] != "approval" and (p["phase"] == "post") == bool(run.get("runRecord")),
-        "Record evidence at the matching run stage.",
+        done or p["phase"] != "post",
+        f"{p['id']} needs evidence from after the run. Record the run first.",
     )
+    require(
+        not done or p["phase"] == "post",
+        f"The run is recorded. Evidence for {p['id']} can no longer change.",
+    )
+
+
+def record(run, p, a, actor, at, people):
+    on_time(run, p)
     require(
         p["canReport"],
         f"{p['id']} needs a signer with a key and no open decline or deletion before evidence.",
@@ -1282,7 +1333,7 @@ def record(run, p, a, actor, at, people):
         "Only active fake people can record simulated evidence.",
     )
     # Only a label. A real test can use simulated users, and the evidence review reads the rest.
-    marked = re.match(r"\W*(?:SIMULATED\b|(?i:simulated)\s*[·:—–-])", note)
+    marked = re.match(r"\W*(?:SIMULATED\b(?!\W+USER)|(?i:simulated)(?:\s*[·:—–]|\s+-\s))", note)
     require(
         fake or not (a.get("simulated") or marked),
         "This note is marked as simulated. Only active fake people can record simulated evidence.",
@@ -1453,19 +1504,18 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         run["readyCheck"] = (run.get("readyCheck") or timestamp()) if run["pre"] else None
         return "Ready to run" if run["pre"] else "Work needed before run"
     if kind == "beginPost":
-        require(
-            run.get("readyCheck") and run["pre"] and not run.get("runRecord"),
-            "Verify readiness first.",
-        )
+        done = run.get("runRecord")
+        require(not done, f"{(done or {}).get('actor')} already recorded the run.")
+        require(run.get("readyCheck") and run["pre"], "Not ready to run yet.")
         ref = field(a.get("reference"))
         try:
             instant = datetime.fromisoformat(field(a.get("finished"), 40))
         except ValueError:
-            raise policy.RuleError("Enter the actual finish time in UTC.") from None
+            raise policy.RuleError("Enter when the run ended, in UTC.") from None
         require(
             instant.tzinfo
             and datetime.fromisoformat(run["readyCheck"]) <= instant <= datetime.fromisoformat(at),
-            "The run must end after readiness verification and before recording.",
+            "The run must end after it was ready to run, and not in the future.",
         )
         finished = instant.astimezone(UTC).isoformat()
         run.update(
@@ -1477,7 +1527,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         return "Fully complete" if run["post"] else "Work needed after run"
     if kind == "deleteEvidence":
         require(p and p.get("record") and p.get("note"), "Choose recorded evidence.")
-        require((p["phase"] == "post") == bool(run.get("runRecord")), "Earlier evidence is frozen.")
+        on_time(run, p)
         reason = field(a["reason"])
         p.update(note="", outcome="")
         p.pop("record", None)
@@ -1493,7 +1543,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         return a.get("reason", "")
     require(
         run["editable"] or (kind == "withdrawDelete" and not run.get("runRecord")),
-        "The register is frozen after recording the run.",
+        "The run is recorded. Promises can no longer change.",
     )
     if kind == "withdrawDelete":
         require(
@@ -1502,7 +1552,10 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         )
         p.pop("deleteRequest")
         return "Deletion withdrawn"
-    require(not any(x.get("deletion") for x in run["rows"]), "Resolve the pending deletion first.")
+    require(
+        not (p and p.get("deletion")),
+        f"Someone asked to delete {a.get('id')}. Approve, decline or withdraw that first.",
+    )
     if kind == "delete":
         if p:
             a = dict(
@@ -1905,8 +1958,6 @@ class Board:
                     ),
                     None,
                 )
-            if r.get("managed") and r.get("plan"):
-                r["sourceToken"] = source_token(r)
         self.pending_docs = {
             r["id"]: (r["doc"], r["revision"])
             for r in state["runs"]
@@ -2339,9 +2390,11 @@ class Board:
             seen = set()
             for item in entries:
                 pid = item["id"]
+                p = lookup(run["rows"], pid)
+                on_time(run, p)
                 require(
-                    pid not in seen and lookup(run["rows"], pid)["phase"] == phase,
-                    "Check evidence IDs and timing.",
+                    pid not in seen and p["phase"] == phase,
+                    f"List {pid} once, with phase {p['phase']}.",
                 )
                 seen.add(pid)
                 self._apply(
@@ -2580,7 +2633,8 @@ class Board:
             )
             if kind == "delete":
                 lookup(run["rows"], a["id"])["deleteRequest"]["account"] = account
-            run.update(revision=run["revision"] + 1, checked=timestamp())
+            # One save, one time: in the history, on the promise and in the list of edits.
+            run.update(revision=run["revision"] + 1, checked=at)
             evaluate(run, people)
             current = snapshots(run)
             ids = sorted(i for i in prior.keys() | current.keys() if prior.get(i) != current.get(i))
@@ -2651,6 +2705,7 @@ class Board:
                 ids=ids,
                 version=run["version"],
                 plan=run["plan"],
+                register=register(run),
                 runRecord=run.get("runRecord"),
                 readyCheck=run.get("readyCheck"),
                 before={i: prior[i] for i in ids if i in prior},

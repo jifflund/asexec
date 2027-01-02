@@ -337,10 +337,10 @@ promises, including manual edits, and requests new signatures. Previous versions
 An unchanged source leaves the current approvals intact. Recorded runs stay frozen.
 
 For pasted text, use **Plan → Edit plan**. An agent can send `updatePlan`
-with `previousPlan` (the old `plan` hash from `list_experiments`), `source`,
+with `previousPlan` and `revision` (`plan` and `revision` in `list_experiments`), `source`,
 `reason` and `operationId`. This keeps the existing promises. Review their
-wording and references against the new text. Both methods omit `run` and
-`revision` when matching by source.
+wording and references against the new text. Neither needs `run` while only one open
+experiment uses that source.
 
 Live extraction and review of non-simulated evidence require a configured
 model on the host. For manual gateway launches, set `ASEXEC_REVIEWER=codex` in

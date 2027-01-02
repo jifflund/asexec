@@ -278,6 +278,8 @@ async def check(root, command, url, account):
         browser_text = "Record the shutdown time in UTC"
         await page.fill("#text", browser_text)
         await page.fill("#reason", "Specify the time zone")
+        # A save is judged against what this form showed, not against anything read since.
+        await page.evaluate("active.revision = 1e9")
         await page.click("#save")
         await page.locator("dialog[open]").wait_for(state="hidden")
         from_browser = await call("get_promise", run=rid, promise="P2")
@@ -310,7 +312,15 @@ async def check(root, command, url, account):
         await page.wait_for_selector("#workspaceChanged")
         assert await page.input_value("#text") == "Unsaved local draft"
         await page.click("#save")
-        await page.locator("#error", has_text="changed P2 while you had it open").wait_for()
+        await page.locator("#error", has_text="edited P2 while you had this open").wait_for()
+        # The next check for news must not add a second, softer message.
+        await page.wait_for_timeout(3500)
+        assert not await page.locator("#workspaceChanged").count()
+        # Going back and editing again starts from the new text, never from the old one.
+        await page.click("#back")
+        await page.locator("dialog", has_text=row["text"]).wait_for()
+        await page.click("#edit")
+        assert await page.input_value("#text") == row["text"]
         await page.click("#close")
         await live_row.filter(has_text=row["text"]).wait_for()
         assert (await call("get_promise", run=rid, promise="P2"))["promise"]["text"] == row["text"]
@@ -357,6 +367,43 @@ async def check(root, command, url, account):
         for _ in range(2):
             await page.click("#approveOne")
         await page.wait_for_selector(".status[data-pre=true]")
+        # Reading a signed promise that someone edits must not put "Approve" under the finger.
+        await page.click('tr[data-id="P1"]')
+        await page.wait_for_selector("#edit")
+        state["revision"] = (await call("get_experiment", run=rid))["revision"]
+        await act("edit_promise", "edit", id="P1", reason="Plainer", text="Approve this replica.")
+        await page.locator("#toast", has_text="P1 changed. Open it again to sign.").wait_for()
+        assert not await page.locator("dialog[open]").count()
+        await page.click('tr[data-id="P1"]')
+        await page.click("#approveOne")
+        await page.wait_for_selector(".status[data-pre=true]")
+        # Without an answer from the server nothing is called deleted and the panel stays.
+        await page.click('tr[data-id="P1"]')
+        await page.wait_for_selector("#edit")
+        down = lambda route: route.fulfill(status=503, body="{}")  # noqa: E731
+        await page.route("**/board", down)
+        await page.evaluate("boardRevision = -1")
+        await page.click("#edit")
+        await page.locator("#error", has_text="AsExec does not answer").wait_for()
+        await page.unroute("**/board", down)
+        # An answer asked for before your own save never replaces it on the page.
+        now = await page.evaluate("loadBoard().then(() => active.revision)")
+        old = await page.evaluate(
+            "api(null, '/board').then((x) => ({ ...x, revision: 0, runs: [] }))"
+        )
+        await page.route("**/board", lambda route: route.fulfill(json=old))
+        await page.evaluate("(() => { const late = reload(); boardRevision++; return late; })()")
+        await page.unroute("**/board")
+        assert await page.evaluate("active.revision") == now and await page.evaluate("runs.length")
+        # A restored server can have an older register. The page follows it.
+        await page.evaluate("boardRevision = 1e9; reload()")
+        assert await page.evaluate("boardRevision") < 1e9
+        # Two quick clicks open one form, and it keeps what is typed.
+        await page.evaluate("$('edit').onclick(); $('edit').onclick()")
+        await page.fill("#reason", "Typed at once")
+        await page.wait_for_timeout(500)
+        assert await page.input_value("#reason") == "Typed at once"
+        await page.click("#close")
         run = await call("get_experiment", run=rid)
         assert run["pre"] and not run["post"]
         state["revision"] = run["revision"]
@@ -394,11 +441,16 @@ async def check(root, command, url, account):
         await act("verify_experiment", "verifyPost")
         assert (await call("list_experiments"))["experiments"][0]["post"]
         events = (await call("get_history", run=rid, limit=100))["events"]
-        assert len([e for e in events if e["kind"] == "decision"]) == 3
+        assert len([e for e in events if e["kind"] == "decision"]) == 4
         assert {"team browser", "MCP"} <= {e["channel"] for e in events}
         assert (await call("get_activity", offset=0))["total"] >= len(events)
         await page.locator(".status[data-post=true]").wait_for()
+        # A promise that is only being read shows what others save, and keeps its details open.
         await page.click('tr[data-id="P2"]')
+        await page.locator("#reviewDetails summary").first.click()
+        await act("comment", "comment", id="P2", note="Shown while you read")
+        await page.locator("dialog", has_text="Shown while you read").wait_for()
+        assert await page.evaluate("document.querySelector('#reviewDetails').open")
         await page.click("#deleteEvidence")
         await page.fill("#reason", "Withdraw inaccurate time")
         await page.click("#save")

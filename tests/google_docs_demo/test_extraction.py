@@ -96,6 +96,18 @@ def test_flexible_source_coverage():
             "Survey\nC11. Inspections required.", dict(response, issues=["Skipped L1."])
         )
     )
+    # A note about a line is not a reason to hide that nobody covered it.
+    for notes in (
+        ["Who inspects at L2?"],
+        ["Skipped L1, a tutorial. L2 names no inspector."],
+        ["Skipped L1, a tutorial", "L2 names no inspector"],
+        ["L2 does not say what to do if the inspection is skipped."],
+    ):
+        assert "unmatched sources C11" in str(
+            policy.review_candidates(
+                "Survey\nC11. Inspections required.", dict(response, issues=notes)
+            )
+        )
     response["promises"] *= 2
     with pytest.raises(ValueError, match="Duplicate"):
         policy.review_candidates("Survey", response)

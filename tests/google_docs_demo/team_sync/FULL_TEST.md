@@ -192,7 +192,12 @@ Every one of these can be done completely in the dashboard and completely over M
 | Mary | John |
 | --- | --- |
 | Comments, or edits another promise | His open window still saves. Nothing either of them did is lost |
-| Edits the same promise first | His save is refused. It says Mary changed it. What he typed stays on screen |
+| Edits the same promise first | His save is refused. It says Mary edited it. What he typed stays on screen |
+| Nothing more | He goes back and edits again. He sees Mary's text, not the old one |
+| Changes the same comment first | His save is refused and says so. An edit of the promise is no reason to refuse |
+| Comments while he only reads a promise | The comment appears by itself. What he had open stays open |
+| Edits another promise after he read a request | He can still sign what he read |
+| Edits other promises while one waits to be deleted | She can. Only the promise that may be deleted is on hold |
 
 ### 9 · Add evidence without waiting
 
@@ -290,6 +295,7 @@ Read all of it, not a sample.
 - Every entry in the database is on the screen and in MCP, in the same order, with who, what,
   date, time and dashboard or MCP. Nothing is extra and nothing is missing.
 - The same is true for each promise's own history, People history and Workspace activity.
+- One change has one time: in the history, in **Edited & deleted** and on the promise itself.
 - Count the actions this test took. Every one has its entry, including the refused ones.
 - The short history an agent reads says who, what, when, from where and why, with the old and new
   text. One page is short enough to read at once.

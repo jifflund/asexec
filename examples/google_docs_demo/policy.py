@@ -520,7 +520,8 @@ def review_candidates(plan, response, people=None, *, authored=False, commitment
     # Only explicit clause labels imply a coverage checklist. "Room C1" is data.
     # Lines the notes name as skipped, such as a tutorial, need no second warning.
     noted = set()
-    for first, last in re.findall(r"\bL(\d+)(?:(?: to |-|–)L?(\d+))?", " ".join(parsed.issues)):
+    skipped = " ".join(m[0] for x in parsed.issues if (m := re.match(r"(?i)\W*skipped\b[^.]*", x)))
+    for first, last in re.findall(r"\bL(\d+)(?:(?: to |-|–)L?(\d+))?", skipped):
         noted.update(range(int(first), min(int(last or first), len(lines)) + 1))
     labels = {
         m[1]

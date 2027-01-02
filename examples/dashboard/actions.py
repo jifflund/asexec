@@ -208,13 +208,14 @@ class UpdateSource(Action):
     kind: Literal["updateSource"]
     url: str
     run: str | None = None
-    sourceToken: str | None = None
+    revision: int | None = None
     redraft: bool = False
 
 
 class UpdateSavedPlan(Action):
     kind: Literal["updatePlan"]
     previousPlan: str
+    revision: int
     source: str
     reason: str
     run: str | None = None

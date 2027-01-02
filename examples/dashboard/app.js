@@ -156,23 +156,25 @@ window.onpopstate = () => {
   active = null;
   refresh();
 };
-async function refresh() {
+async function refresh(view) {
   busy = true;
   for (const id of ["who", "activity", "home", "people", "refresh"]) $(id).disabled = true;
-  main.innerHTML = '<div class="empty">Reading saved registers…</div>';
+  if (!view) main.innerHTML = '<div class="empty">Reading saved registers…</div>';
   try {
     const people = showingPeople();
     if (managed) {
-      await loadBoard();
-      const offline = (await api(null, "/status")).offline;
-      syncState(!offline);
-      $("mode").textContent = offline
-        ? "Agent offline · saved view"
-        : hosted
-          ? ""
-          : managed
+      await loadBoard(view);
+      if (!view) {
+        const offline = (await api(null, "/status")).offline;
+        syncState(!offline);
+        $("mode").textContent = offline
+          ? "Agent offline · saved view"
+          : hosted
             ? ""
-            : "Local workspace";
+            : managed
+              ? ""
+              : "Local workspace";
+      }
     }
     $("people").classList.toggle("current", people);
     $("home").classList.toggle("current", !people);
@@ -809,7 +811,7 @@ function detail() {
   );
   main.querySelectorAll("[data-check], #checks").forEach((b) => (b.onclick = checks));
   if (r.managed) {
-    $("nextTask").onclick = doNext;
+    $("nextTask").onclick = anew(doNext);
     if ($("seeUnsigned")) $("seeUnsigned").onclick = showUnsigned;
   }
   if ($("planInfo")) $("planInfo").onclick = () => workflowStep(0);
@@ -1069,6 +1071,9 @@ function panel(title, content, actions = "", showIdentity = true) {
   $("toast").hidden = true;
   hover.hidden = true;
   typed = false;
+  reading = null;
+  seen = active?.revision;
+  turn++;
   drawer.innerHTML = `<div class="panelhead"><h2 id="panelTitle">${escape(title)}</h2><span class="space"></span>${closeBtn}</div>
         <div class="panelbody">${managed && operator && showIdentity ? sub(actingAs() + (teamGateway ? " · authenticated" : " · self-reported")) : ""}${content}</div>${actions ? '<div class="panelend">' + actions + "</div>" : ""}`;
   $("close").onclick = () => drawer.close();
@@ -1081,6 +1086,15 @@ function panel(title, content, actions = "", showIdentity = true) {
   $("close").focus();
 }
 let typed = false;
+let reading = null; // The promise shown in a panel without anything to fill in.
+let seen; // What was saved when this panel opened. A save is judged against that.
+let turn = 0; // Counts the panels, so a slow answer never opens one you have left.
+drawer.addEventListener("close", () => {
+  if (drawer.open) return; // Another panel opened at once.
+  turn++;
+  reading = null;
+  if (managed) sync();
+});
 drawer.addEventListener("input", (e) => {
   if (e.target.matches("textarea, input:not([type=search])")) typed = true;
 });
@@ -1394,9 +1408,14 @@ function recordDetails(p) {
 `;
 }
 function bindRecord(p, resume) {
+  const open = (show, back) =>
+    latest(p, (now) => {
+      show(now);
+      if (back) $("back").onclick = anew(back);
+    });
   if ($("rowHistory")) $("rowHistory").onclick = () => timeline(p.id);
   if ($("comment"))
-    $("comment").onclick = () =>
+    $("comment").onclick = open((p) =>
       form(
         p,
         "Comment on " + p.id,
@@ -1405,11 +1424,16 @@ function bindRecord(p, resume) {
           '<p class="sub">Saved to this promise and History. No signatures change.</p>',
         "Save comment",
         () => ({ kind: "comment", note: $("note").value }),
-      );
-  const comment = (seq) => active.currentComments.find((e) => e.seq === Number(seq));
+      ),
+    );
+  const comment = (seq, show) =>
+    open((p) => {
+      const e = active.currentComments.find((e) => e.seq === Number(seq));
+      if (e) show(p, e);
+      else inspect(p); // Deleted meanwhile.
+    });
   for (const b of drawer.querySelectorAll("[data-comment-edit]"))
-    b.onclick = () => {
-      const e = comment(b.dataset.commentEdit);
+    b.onclick = comment(b.dataset.commentEdit, (p, e) =>
       form(
         p,
         "Edit comment on " + p.id,
@@ -1421,11 +1445,10 @@ function bindRecord(p, resume) {
           note: $("note").value,
           reason: $("reason").value,
         }),
-      );
-    };
+      ),
+    );
   for (const b of drawer.querySelectorAll("[data-comment-delete]"))
-    b.onclick = () => {
-      const e = comment(b.dataset.commentDelete);
+    b.onclick = comment(b.dataset.commentDelete, (p, e) =>
       form(
         p,
         "Delete comment on " + p.id,
@@ -1435,17 +1458,13 @@ function bindRecord(p, resume) {
           area("reason", "Reason"),
         "Delete comment",
         () => ({ kind: "deleteComment", commentSeq: e.seq, reason: $("reason").value }),
-      );
-    };
-  const edit = (open) => () => {
-    open(p);
-    if (resume) $("back").onclick = resume;
-  };
-  if ($("edit")) $("edit").onclick = edit(promiseForm);
-  if ($("remove")) $("remove").onclick = () => deleteForm(p);
-  if ($("result")) $("result").onclick = edit(resultForm);
+      ),
+    );
+  if ($("edit")) $("edit").onclick = open(promiseForm, resume);
+  if ($("remove")) $("remove").onclick = open(deleteForm);
+  if ($("result")) $("result").onclick = open(resultForm, resume);
   if ($("deleteEvidence"))
-    $("deleteEvidence").onclick = () =>
+    $("deleteEvidence").onclick = open((p) =>
       form(
         p,
         "Remove evidence · " + p.id,
@@ -1453,7 +1472,8 @@ function bindRecord(p, resume) {
           area("reason", "Reason for removal"),
         "Remove evidence",
         () => ({ kind: "deleteEvidence", reason: $("reason").value }),
-      );
+      ),
+    );
 }
 function editControls(p, showDelete = true) {
   return (active.editable || active.imported) && !p.deletion
@@ -1483,6 +1503,19 @@ function walk(id) {
     $(name).onclick = () => inspect(active.rows.find((p) => p.id === to));
   }
 }
+const wasDeclined = (p) =>
+  active.managed && p.signers.some((s) => s.status === "rejected" || (s.resultAt && !s.result));
+// Opening this promise goes straight to signing it.
+function asksMe(p) {
+  const req = active.managed && requestFor(p);
+  return Boolean(
+    req &&
+      !p.deletion &&
+      !wasDeclined(p) &&
+      needsMySignature(p) &&
+      req.names.includes(operator),
+  );
+}
 function inspect(p) {
   const draft = latestDraft(active)?.items.find((item) => item.id === p.id);
   const editable = (active.editable || active.imported) && !p.deletion;
@@ -1491,9 +1524,8 @@ function inspect(p) {
     : editable || (active.canReport && p.phase === "post");
   const d = p.deletion,
     req = active.managed ? requestFor(p) : p.request;
-  const declined =
-    active.managed && p.signers.some((s) => s.status === "rejected" || (s.resultAt && !s.result));
-  if (req && !d && !declined && needsMySignature(p) && req.names.includes(operator)) {
+  const declined = wasDeclined(p);
+  if (asksMe(p)) {
     const rest = active.rows.filter(
       (other) => other !== p && (req.type === "promise" || p.phase === other.phase),
     );
@@ -1559,6 +1591,7 @@ function inspect(p) {
           : ""),
     false,
   );
+  reading = p.id;
   walk(p.id);
   fitSource();
   if ($("reviewDecision"))
@@ -1610,7 +1643,7 @@ function form(p, title, body, action, submit) {
         "primary",
       ),
   );
-  $("back").onclick = () => (p ? inspect(p) : drawer.close());
+  $("back").onclick = p ? latest(p, inspect) : () => drawer.close();
   $("save").onclick = () => save({ id: p?.id, ...submit() });
   if (!active.managed && $("names")) formSuggestions();
   drawer.querySelector("textarea,input,select")?.focus();

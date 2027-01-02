@@ -1,5 +1,6 @@
 """Screen-level projections for agents. The authenticated board remains authoritative."""
 
+import difflib
 import json
 from typing import Literal
 
@@ -34,18 +35,48 @@ SHOWN = (
 )
 
 
+# What an old import called the same things.
+OLD = dict(text="commitment", phase="applies", need="evidence")
+
+
 def facts(row):
     row = row or {}
-    found = {label: row.get(k) or None for k, label in FACTS.items()}
-    return found | dict(signers=[s["name"] for s in row.get("signers", [])] or None)
+    found = {label: row.get(k) or row.get(OLD.get(k)) or None for k, label in FACTS.items()}
+    names = row.get("actors") or [s["name"] for s in row.get("signers", [])]
+    return found | dict(signers=names or None)
+
+
+def promises(e, side):
+    """The promises before or after an entry, by ID. An old import saved a single one."""
+    rows = e.get(side)
+    if not isinstance(rows, dict):
+        return {}
+    return (
+        {e.get("id") or rows.get("id"): rows} if {"commitment", "signers"} & rows.keys() else rows
+    )
+
+
+def plan_lines(was, now):
+    """The plan lines someone added or removed. Long rewrites are cut, and say so."""
+    found = dict(removed=[], added=[])
+    changed = difflib.unified_diff(was.splitlines(), now.splitlines(), n=0, lineterm="")
+    for line in list(changed)[2:]:
+        if line[0] in "-+" and line[1:].strip():
+            found["added" if line[0] == "+" else "removed"].append(line[1:].strip())
+    return {
+        k: v[:20] + ([f"and {len(v) - 20} more lines"] if len(v) > 20 else [])
+        for k, v in found.items()
+    }
 
 
 def brief_event(e):
     """Who did what, when, from where and why, and what changed. Agents read many at once."""
     kept = {k: e[k] for k in SHOWN if e.get(k) not in (None, "", [])}
-    if e["kind"] == "beginPost":
+    if e.get("kind") == "beginPost":
         kept["runRecord"] = e.get("runRecord")
-    before, after = e.get("before") or {}, e.get("after") or {}
+    if e.get("source") and e.get("previousSource") and e["source"] != e["previousSource"]:
+        kept["planText"] = plan_lines(e["previousSource"], e["source"])
+    before, after = promises(e, "before"), promises(e, "after")
     changed = {}
     for pid in dict.fromkeys([*before, *after]):
         was, now = facts(before.get(pid)), facts(after.get(pid))
@@ -68,9 +99,10 @@ def brief_run(run):
                 if k not in ("packets", "promiseReceipt", "evidenceReceipt")
             }
             short["mustSign"] = list(s.get("packets", {}))
-            for kind in ("promise", "evidence"):
+            counts = dict(promise=s.get("at"), evidence=s.get("resultAt"))
+            for kind in counts:
                 admin = (s.get(kind + "Receipt") or {}).get("administrator")
-                if admin:
+                if admin and counts[kind]:  # A signature on older wording no longer counts.
                     short[kind + "SignedBy"] = f"{admin}, as Administrator"
             signers.append(short)
         rows.append({k: v for k, v in p.items() if k != "signers"} | dict(signers=signers))
@@ -83,7 +115,8 @@ def signing_packet(view, actor, run, promise, kind, signer, cover):
     signer = signer or actor
     entry = next((s for s in row["signers"] if s["name"] == signer), None)
     payload = entry and entry.get("packets", {}).get(kind)
-    require(payload and not r.get("archived"), "No matching pending request.")
+    require(not r.get("archived"), "This experiment is deleted. Restore it first.")
+    require(payload, f"Nothing to sign for {signer} on {promise}. It may already be signed.")
     if cover:
         person = next(
             (
@@ -234,7 +267,11 @@ def screen(
             if screen == "history":
                 rows = [brief_event(e) for e in rows]
             elif screen == "changes":
-                rows = [{k: v for k, v in e.items() if k != "original"} for e in rows]
+                rows = [
+                    {k: v for k, v in e.items() if k != "original"}
+                    | {k: (e.get("original") or {}).get(k) for k in ("summary", "clauses", "note")}
+                    for e in rows
+                ]
         elif screen == "pending":
             result["slackMessages"] = [
                 dict(to=name, text=text)

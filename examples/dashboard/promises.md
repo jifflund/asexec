@@ -21,14 +21,16 @@ commitment: Only what the signers must do.
 - Put required items in one line, as a plain list.
 - Leave out the proof, the reason and the general deadline. They have their own fields.
 
-evidence: The record to show and what it must contain, in one short phrase of everyday words.
-Use the record the plan asks for, not its formal wording. Then read it as someone who sees only
-that record. If the promise could be broken and the record would still look right, name what it
-must show, such as the result, the comparison, the decision or who accepted. Take that from this
-promise. Never ask for another record, or for a detail the plan does not need. If the plan asks
-for no record, say what the signer must write down, such as the decision and its reason, or what
-was done and the result. Ask for no document then. Never write "Signed result" or any other
-phrase that leaves the reader guessing. Keep "By approval" for an Approval.
+evidence: The record to show and what it must contain, in one short phrase of everyday words. Use
+the record the plan asks for, not its formal wording. Then read it as someone who sees only that
+record. If the promise could be broken and the record would still look right, name what it must
+show, such as the result, the comparison, the decision or who accepted. Take that from this promise.
+Never ask for another record, or for a detail the plan does not need. If the whole duty applies only
+when something happens, end with what to write down if it never did, in plain words, such as "or
+that no alarm rang". Without that, nobody can finish the promise after a good run. If the plan asks
+for no record, say what the signer must write down, such as the decision and its reason, or what was
+done and the result. Ask for no document then. Never write "Signed result" or any other phrase that
+leaves the reader guessing. Keep "By approval" for an Approval.
 
 when: The deadline in one short line. Give a first time and any repeat. For After run, say when
 to act and when the record is due. If the plan asks for no record, say only when to act. Call the same moment by the same name in every promise.

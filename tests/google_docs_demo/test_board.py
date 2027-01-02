@@ -177,7 +177,7 @@ def test_team_and_receipts(case):
     t.grant()
     assert not t.r["pre"] and not t.r["post"]
     assert not any(s["packets"] for p in t.r["rows"] for s in p["signers"])
-    with pytest.raises(ValueError, match="frozen"):
+    with pytest.raises(ValueError, match="can no longer change"):
         t.do("request", accept=True, phase="promise")
     assert any(e.get("receipt") for e in t.r["events"])
 
@@ -312,6 +312,9 @@ def test_edits_and_deletions_name_who_and_what(case):
     t.do("delete", id="P2", role=t.person, reason="Not in the plan.")
     t.do("decide", decisions=[t.decision("P2", "delete")])
     signer, title, gone = t.r["history"]
+    # Every list shows the same moment for the same change.
+    times = [e["at"] for e in t.r["events"] if e["kind"] in ("edit", "decide")]
+    assert [h["at"] for h in t.r["history"]] == times[-3:]
     assert {h["actor"] for h in t.r["history"]} == {t.actor}
     assert (signer["owners"], signer["after"]["names"]) == (t.person, [t.person, "Fake CEO"])
     assert (title["original"]["summary"], title["after"]["summary"]) == (
@@ -324,6 +327,12 @@ def test_edits_and_deletions_name_who_and_what(case):
         for h in state["runs"][0]["history"]:
             del h["actor"]
     assert [h["actor"] for h in t.r["history"]] == [t.actor] * 3
+    # An old change without an entry of its own belongs to nobody, not to the next editor.
+    with t.app.transaction() as state:
+        for h in state["runs"][0]["history"][:1]:
+            h.pop("actor", None)
+            h["text"] = "Some older wording."
+    assert [h["actor"] for h in t.r["history"]] == [None, t.actor, t.actor]
 
 
 def test_an_edit_keeps_what_it_leaves_out(case):
@@ -395,7 +404,7 @@ def test_people_can_work_at_the_same_time(case):
         ("delete", dict(id="P3", reason="Mine.", role="Fake CEO")),
         ("decide", dict(fakeChoice=choice("P3"))),
     ):
-        with pytest.raises(ValueError, match="Fake CTO changed P3 while you had it open"):
+        with pytest.raises(ValueError, match="Fake CTO edited P3 while you had this open"):
             act("Fake CEO", kind, **data)
     # Evidence typed for two promises: the note names the one somebody else filled in.
     seen = t.r["revision"]
@@ -405,14 +414,138 @@ def test_people_can_work_at_the_same_time(case):
     entry = dict(outcome="fulfilled", note="Alarm log 7 shows the alarm rang at 09:00.")
     report = dict(phase="before", accept=True, entriesOnly=True)
     act("Fake CEO", "report", entries=[dict(entry, id="P2")], **report)
-    with pytest.raises(ValueError, match="Fake CEO changed P2 while"):
+    with pytest.raises(ValueError, match="Fake CEO saved evidence for P2 while"):
         act("Fake CEO", "report", entries=[dict(entry, id=i) for i in ("P2", "P3")], **report)
     assert not t.r["rows"][2]["note"]
     act("Fake CEO", "report", entries=[dict(entry, id="P3")], **report)
     assert t.r["rows"][1]["note"] and t.r["rows"][2]["note"]
     # Recording the run locks everything, so it must not pass over a change nobody saw.
-    with pytest.raises(ValueError, match="changed P2|changed P3"):
+    with pytest.raises(ValueError, match="saved evidence for P"):
         act("Fake CEO", "beginPost", reference="Run", finished=board.timestamp())
+
+
+def test_only_the_very_same_thing_stops_a_save(case):
+    """What others do elsewhere never blocks anyone. What they do to the same thing always does."""
+    t = case
+    t.approve()
+
+    def late(seen, kind, **data):
+        t.do(kind, revision=seen, **data)
+
+    def stops(what, seen, kind, **data):
+        with pytest.raises(ValueError, match=f"operator {what} while you had this open"):
+            late(seen, kind, **data)
+
+    def evidence(pid):
+        entry = dict(id=pid, outcome="fulfilled", note="Alarm log 7 shows it rang at 09:00.")
+        return dict(phase="before", accept=True, entriesOnly=True, entries=[entry])
+
+    # Keys and checks leave every promise as it was.
+    seen = t.r["revision"]
+    t.do("checkSource")
+    person = t.app.view()["people"][0]
+    who = {k: person[k] for k in ("keyid", "revision", "status", "name")}
+    t.app.execute(dict(kind="editPerson", title="Chief engineer", **who), "admin", admin=True)
+    t.grant()
+    late(seen, "edit", id="P2", reason="Clearer.", text="Check the alarm twice.")
+
+    # A pending deletion holds up only its own promise.
+    t.do("delete", id="P3", role=t.person, reason="Duplicate")
+    with pytest.raises(ValueError, match="Someone asked to delete P3. Approve, decline or"):
+        t.do("edit", id="P3", reason="Clearer.", text="Report it.")
+    t.do("edit", id="P2", reason="Clearer.", text="Check the alarm three times.")
+    t.do("add", text="Call the site.", phase="approval", names=t.person)
+    assert t.r["rows"][-1]["promiseRequest"] and t.r["rows"][1]["promiseRequest"]
+    t.do("withdrawDelete", id="P3")
+    t.do("decide", decisions=[t.decision(i) for i in ("P1", "P2", "P3", "P4")])
+
+    # Nobody deletes the experiment or records the run over a promise they never saw.
+    seen = t.r["revision"]
+    t.do("add", text="Call the boss.", phase="approval", names=t.person)
+    t.do("decide", decisions=[t.decision("P5")])
+    t.do("report", **evidence("P2"))
+    t.do("decide", decisions=[t.decision("P2", "evidence")])
+    run = dict(reference="Run", finished=board.timestamp())
+    stops("saved evidence for P2", seen, "beginPost", **run)
+    with t.app.transaction() as state:  # Leave only the new promise.
+        events = state["runs"][0]["events"]
+        events[:] = [e for e in events if e["kind"] != "result"]
+    stops("added P5", seen, "beginPost", **run)
+    # A run that was stopped because the Doc had changed was not recorded.
+    with t.app.transaction() as state:
+        r = state["runs"][0]
+        r["revision"] += 1
+        board.event(r, "Mary", board.timestamp(), "beginPost", "Stopped", runRecord=None)
+    with pytest.raises(ValueError, match="Already requested|already requested"):
+        t.do("request", phase="promise", accept=True, revision=t.r["revision"] - 1)
+    late(seen, "add", text="Call the police.", phase="post", names=t.person, need="Call log")
+
+    # Older versions did not number their entries. What was seen before still counts as seen.
+    with t.app.transaction() as state:
+        for e in state["runs"][0]["events"]:
+            e.pop("revision", None)
+    t.do("edit", id="P1", reason="Short.", text="Approve it.")
+    seen = t.r["revision"]
+    t.do("edit", id="P2", reason="Short.", text="Check it.")
+    late(seen, "edit", id="P1", reason="Shorter.", text="Approve.")
+    stops("edited P2", seen, "edit", id="P2", reason="Mine.", text="Mine")
+
+
+def test_a_recorded_run_says_so(case):
+    t = case
+    t.approve()
+    t.do("result", id="P2", note="Alarm reached 92 dB", outcome="fulfilled")
+    t.ask("before")
+    t.do("decide", decisions=[t.decision("P2", "evidence")])
+    seen = t.r["revision"]
+    t.do("beginPost", reference="Run 1", finished=board.timestamp())
+    for revision in (seen, t.r["revision"]):
+        with pytest.raises(ValueError, match="operator (already )?recorded the run"):
+            t.do("beginPost", reference="Run 2", finished=board.timestamp(), revision=revision)
+    with pytest.raises(ValueError, match="operator recorded the run while"):
+        t.do("beginPost", reference="Run 2", finished=board.timestamp(), revision=seen)
+
+
+def test_a_new_plan_stops_everything_read_before(case):
+    """P2 can be another promise after the Doc changed, so a comment must not land on it."""
+    t = case
+    seen = t.r["revision"]
+    t.doc += "\nC4 Call the site."
+    t.app.execute(dict(kind="updateSource", url=LINK), t.actor)
+    for kind, data in (
+        ("comment", dict(id="P2", note="Right.")),
+        ("edit", dict(id="P2", reason="Mine.", text="Mine")),
+        ("add", dict(text="Call the boss.", phase="approval", names=t.person)),
+    ):
+        with pytest.raises(ValueError, match="operator changed the plan while you had this open"):
+            t.do(kind, revision=seen, **data)
+
+
+def test_a_signature_survives_an_edit_of_another_promise(case):
+    """Someone signs on their own computer while others keep working."""
+    t = case
+    t.upload()
+    t.grant()
+    mine = [t.decision("P1")]
+    t.do("edit", id="P2", reason="Clearer.", text="Check the alarm twice.")
+    t.do("add", text="Call the site.", phase="approval", names=t.person)
+    t.do("decide", decisions=mine)
+    assert t.r["rows"][0]["signers"][0]["status"] == "approved"
+    # It is still the very request that was read. A changed promise needs a new signature.
+    mine = [t.decision("P2")]
+    t.do("edit", id="P2", reason="Clearer.", text="Check the alarm three times.")
+    with pytest.raises(ValueError, match="operator edited P2 while you had this open"):
+        t.do("decide", decisions=mine, revision=t.r["revision"] - 2)
+    with pytest.raises(ValueError, match="Signature failed"):
+        t.do("decide", decisions=mine)
+    # A register number nobody ever saw is refused.
+    packet = json.loads(t.r["rows"][1]["signers"][0]["packets"]["promise"])
+    packet.update(version=1, register="0" * 64)
+    text = json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(ValueError, match="Signature failed"):
+        t.do("decide", decisions=[sign.sign(text, t.key, "approve")])
+    t.do("decide", decisions=[t.decision("P2")])
+    assert t.r["rows"][1]["signers"][0]["status"] == "approved"
 
 
 def test_verification_and_locking(case):
@@ -748,8 +881,9 @@ def test_imported_revisions_preserve_previous_decisions(case, kind):
     assert t.r["version"] == prior["version"] + 1
     revision = next(e for e in t.r["events"] if "previousRegister" in e)
     assert revision["previousRegister"]["rows"] == prior["rows"]
-    # A pending deletion holds the other requests until it is decided.
-    assert all(bool(p.get("promiseRequest")) == (kind != "delete") for p in t.r["rows"])
+    # A pending deletion holds up only its own promise.
+    asked = [p["id"] for p in t.r["rows"] if p.get("promiseRequest")]
+    assert asked == [p["id"] for p in t.r["rows"] if kind != "delete" or p["id"] != "P1"]
     assert not any(s.get("promiseReceipt") for p in t.r["rows"] for s in p["signers"])
 
 
@@ -847,8 +981,12 @@ def test_only_active_fake_can_supply_simulated_evidence(case):
         with pytest.raises(ValueError, match="Only active fake"):
             t.do("report", phase="before", accept=True, entries=[dict(fields, note=note)])
     # A real test can use simulated users, and a plan can ask for a simulated request.
-    t.do("result", **fields | dict(note="Simulated users raised the alarm in 3 seconds"))
-    assert not t.r["rows"][1]["record"]["simulated"]
+    for i, note in enumerate(
+        ("Simulated users raised", "Simulated-user test: 2 users raised", "SIMULATED USERS raised")
+    ):
+        reason = "More detail" if i else None
+        t.do("result", **fields | dict(note=note + " the alarm in 3 seconds"), reason=reason)
+        assert not t.r["rows"][1]["record"]["simulated"]
     person = t.app.view()["demoPeople"][0]
     t.do("result", operator=person["name"], **fields, reason="Practice")
     t.ask("before")
@@ -1370,9 +1508,21 @@ def test_refresh_linked_doc_in_place(case):
     t.doc += "\nC4 New condition."
     t.do("verifyPre")
     assert t.r["sourceChanged"]
-    with pytest.raises(ValueError, match="Reopen"):
-        t.app.execute(dict(action, sourceToken=old["sourceToken"]), t.actor)
-    retry = dict(action, operationId="refresh")
+    # A check or a comment is no reason to refuse. A promise nobody saw is.
+    t.do("comment", id="P1", note="Look here")
+    stale = dict(action, revision=old["revision"])
+    with t.app.transaction() as state:
+        saved = deepcopy(state)
+    with t.app.transaction() as state:
+        r = state["runs"][0]
+        r["revision"] += 1
+        board.event(r, "Mary", board.timestamp(), "edit", "Edited", id="P1")
+    with pytest.raises(ValueError, match="Mary edited P1 while"):
+        t.app.execute(stale, t.actor)
+    with t.app.transaction() as state:
+        state.clear()
+        state.update(saved)
+    retry = dict(stale, operationId="refresh")
     assert t.app.execute(retry, t.actor) == t.rid
     assert t.app.execute(retry, t.actor) == t.rid
     current = t.r

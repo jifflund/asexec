@@ -283,7 +283,7 @@ async function submitKey(data) {
   }
 }
 function fail(error) {
-  // The error says what to do now. "You can still save this" would contradict it.
+  // The error says what to do now. A second notice only confuses.
   $("workspaceChanged")?.remove();
   if (drawer.open && $("error")) $("error").textContent = error.message;
   else toast(error.message);
@@ -392,6 +392,47 @@ function completeAction(action) {
     drawer.querySelector(".panelhead").after(status);
   } else toast(label);
 }
+// Read the register again and keep the filter, the search and the place in the list.
+async function reload() {
+  const known = boardRevision;
+  const view = await api(null, "/board"); // If this fails, everything stays as it is.
+  if (busy || known !== boardRevision) return; // You saved something meanwhile.
+  const search = $("search")?.value,
+    previous = filter,
+    scope = $("scope")?.value,
+    page = window.scrollY,
+    place = main.querySelector(".scroll")?.scrollTop;
+  await refresh(view);
+  if (active) main.querySelector('[data-filter="' + previous + '"]')?.onclick();
+  if (scope && $("scope")) $("scope").value = scope;
+  if ((search || scope) && $("search")) {
+    $("search").value = search;
+    $("search").dispatchEvent(new Event("input"));
+  }
+  window.scrollTo(0, page);
+  if (place && main.querySelector(".scroll")) main.querySelector(".scroll").scrollTop = place;
+}
+// Open a form on what is saved now. Someone may have changed it while this panel was open.
+function anew(show) {
+  return async () => {
+    const mine = turn;
+    reading = null; // Nothing redraws this panel meanwhile.
+    try {
+      if (teamGateway && (await api(null, "/status")).revision !== boardRevision) await reload();
+    } catch {
+      return fail(Error("AsExec does not answer. Try again in a moment."));
+    }
+    if (mine === turn) show();
+  };
+}
+function latest(p, show) {
+  return anew(() => {
+    const now = active?.rows.find((x) => x.id === p.id);
+    if (now) return show(now);
+    drawer.close();
+    toast(p.id + " was deleted.");
+  });
+}
 async function dispatch(action, afterSave) {
   if (busy) return;
   busy = true;
@@ -402,7 +443,11 @@ async function dispatch(action, afterSave) {
     const { run, view } = await sendBoard(
       ["addPlan", "updateSource"].includes(action.kind)
         ? action
-        : { ...action, run: active.id, revision: active.revision },
+        : {
+            ...action,
+            run: active.id,
+            revision: (drawer.open && seen) || active.revision,
+          },
     );
     await loadBoard(view);
     drawer.close();
@@ -1059,7 +1104,7 @@ function managePlan(kind) {
       errors(),
     button("back", "Cancel") + button("save", edit ? "Save revision" : title, "primary"),
   );
-  $("back").onclick = () => workflowStep(0);
+  $("back").onclick = anew(() => workflowStep(0));
   $("save").onclick = () =>
     dispatch({
       kind,
@@ -1114,8 +1159,8 @@ function workflowStep(i) {
           : ""),
     );
     if ($("archivePlan"))
-      $("archivePlan").onclick = () => managePlan(r.archived ? "restore" : "archive");
-    if ($("editPlan")) $("editPlan").onclick = () => managePlan("updatePlan");
+      $("archivePlan").onclick = anew(() => managePlan(r.archived ? "restore" : "archive"));
+    if ($("editPlan")) $("editPlan").onclick = anew(() => managePlan("updatePlan"));
     if ($("publish")) $("publish").onclick = () => dispatch({ kind: "publish" });
     if ($("newDoc")) $("newDoc").onclick = addDocument;
     if ($("extract")) $("extract").onclick = () => dispatch({ kind: "extract" });
@@ -1125,7 +1170,7 @@ function workflowStep(i) {
           kind: "updateSource",
           run: r.id,
           url: "https://docs.google.com/document/d/" + r.doc + "/edit",
-          sourceToken: r.sourceToken,
+          revision: seen,
         });
     if ($("verifySource")) $("verifySource").onclick = () => dispatch({ kind: "verifyPost" });
     return;
@@ -1482,6 +1527,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
     (p) => p.name === operator && ["Approved", "Demo"].includes(p.status),
   );
   const admin = administrator && me;
+  cover = cover && (pending.find((x) => x.id === cover.id && x.name === cover.name) || cover);
   const offerAdmin =
     !administrator &&
     me &&
@@ -1511,6 +1557,11 @@ function decisions(kind, rows, session, cover, fromRow = false) {
     cursor: 0,
     choices: new Map(),
   };
+  // Others may have edited promises meanwhile. Show each request as it reads now.
+  review.list = review.list.map(
+    (old) => items.find((x) => x.id === JSON.parse(old).promise.id)?.payload || old,
+  );
+  const asked = (payload) => JSON.parse(payload).request.id;
   const total = review.list.length;
   const current = items.find((x) => x.payload === review.list[review.cursor]);
   // The gateway on this computer makes and holds the keys, so nobody chooses a file.
@@ -1541,7 +1592,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
       const promise = JSON.parse(payload).promise;
       const title = active.rows.find((p) => p.id === promise.id)?.summary;
       const text = promise.id + " · " + displayText(promiseName({ ...promise, summary: title }));
-      const choice = review.choices.get(payload);
+      const choice = review.choices.get(asked(payload));
 
       return choice && choice !== "skip"
         ? "<p>" + escape(text) + " · " + (choice === "approve" ? "Signed" : "Declined") + "</p>"
@@ -1739,8 +1790,8 @@ function decisions(kind, rows, session, cover, fromRow = false) {
   if ($("reviewRemaining")) $("reviewRemaining").onclick = () => decisions(kind, scoped());
   if (current) {
     function advance(choice) {
-      review.choices.set(current.payload, choice);
-      const waiting = (_, i) => !review.choices.has(review.list[i]);
+      review.choices.set(asked(current.payload), choice);
+      const waiting = (_, i) => !review.choices.has(asked(review.list[i]));
       const next = review.list.findIndex((x, i) => i > review.cursor && waiting(x, i));
       const cursor = next < 0 ? review.list.findIndex(waiting) : next;
       if (cursor < 0 && [...review.choices.values()].every((v) => v === "approve")) {
@@ -1897,55 +1948,72 @@ function decisions(kind, rows, session, cover, fromRow = false) {
       }
     };
 }
-if (managed)
-  setInterval(async () => {
-    if (busy || (!teamGateway && drawer.open) || document.hidden) return;
-    try {
-      const data = await api(null, "/status");
-      $("mode").textContent = data.offline ? "Agent offline · saved view" : "";
-      syncState(!data.offline);
-      if (
-        teamGateway &&
-        drawer.open &&
-        !busy &&
-        !data.offline &&
-        data.revision > boardRevision &&
-        !$("workspaceChanged")
-      ) {
-        const notice = document.createElement("div");
-        notice.id = "workspaceChanged";
-        notice.className = "agent-progress";
-        notice.setAttribute("role", "status");
-        notice.textContent = "Someone else just saved a change. You can still save this.";
-        drawer.querySelector(".panelhead").after(notice);
+async function sync() {
+  if (busy || (!teamGateway && drawer.open) || document.hidden) return;
+  try {
+    const data = await api(null, "/status");
+    $("mode").textContent = data.offline ? "Agent offline · saved view" : "";
+    syncState(!data.offline);
+    if (
+      teamGateway &&
+      drawer.open &&
+      !busy &&
+      !data.offline &&
+      data.revision > boardRevision &&
+      reading &&
+      !$("error")?.textContent
+    ) {
+      // Nothing is typed here, so simply show the new state.
+      const id = reading,
+        details = $("reviewDetails")?.open,
+        place = drawer.querySelector(".panelbody").scrollTop;
+      await reload();
+      if (reading !== id || !drawer.open) return;
+      const now = active?.rows.find((p) => p.id === id);
+      if (!now || asksMe(now)) {
+        // Never put a signing button where another one just was.
+        drawer.close();
+        return toast(now ? id + " changed. Open it again to sign." : id + " was deleted.");
       }
-      const typing = document.activeElement?.matches("input,select");
-      if (teamGateway && !data.offline && !busy && !drawer.open && !typing) {
-        await syncImports(data.imports);
-        if (drawer.open) return;
-      }
-      if (
-        (data.revision !== boardRevision || !main.querySelector("table, #retryImport")) &&
-        !busy &&
-        !drawer.open
-      ) {
-        const search = $("search")?.value,
-          previous = filter,
-          scope = $("scope")?.value;
-        if (document.activeElement?.matches("input,select")) return;
-        await refresh();
-        if (active) main.querySelector('[data-filter="' + previous + '"]')?.onclick();
-        if (scope && $("scope")) $("scope").value = scope;
-        if ((search || scope) && $("search")) {
-          $("search").value = search;
-          $("search").dispatchEvent(new Event("input"));
-        }
-      }
-    } catch {
-      syncState(false);
-      $("mode").textContent = "Disconnected · saved view";
+      inspect(now);
+      if (details && $("reviewDetails")) $("reviewDetails").open = true;
+      drawer.querySelector(".panelbody").scrollTop = place;
+    } else if (
+      teamGateway &&
+      drawer.open &&
+      !busy &&
+      !data.offline &&
+      data.revision > boardRevision &&
+      !$("workspaceChanged") &&
+      !$("error")?.textContent
+    ) {
+      const notice = document.createElement("div");
+      notice.id = "workspaceChanged";
+      notice.className = "agent-progress";
+      notice.setAttribute("role", "status");
+      notice.textContent =
+        "Someone else saved a change. Keep going. If it affects this, saving will tell you.";
+      drawer.querySelector(".panelhead").after(notice);
     }
-  }, 3000);
+    const typing = document.activeElement?.matches("input,select");
+    if (teamGateway && !data.offline && !busy && !drawer.open && !typing) {
+      await syncImports(data.imports);
+      if (drawer.open) return;
+    }
+    if (
+      (data.revision !== boardRevision || !main.querySelector("table, #retryImport")) &&
+      !busy &&
+      !drawer.open
+    ) {
+      if (document.activeElement?.matches("input,select")) return;
+      await reload();
+    }
+  } catch {
+    syncState(false);
+    $("mode").textContent = "Disconnected · saved view";
+  }
+}
+if (managed) setInterval(sync, 3000);
 
 // Known values are suggestions only. New facts and decisions always require human input.
 function choices(id, values) {
