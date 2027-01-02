@@ -142,6 +142,7 @@ Must be true for every promise:
 - It has at least one signer. If a job has nobody, it is left open with a note that says so.
 - It points to a real passage in the plan.
 - No two promises say the same thing. No numbered section of the plan is left out.
+- The promises are numbered P1, P2, P3 and so on, with no number skipped.
 
 ### 4 · Read the promises as an agent
 

@@ -746,6 +746,26 @@ def test_agent_review_streak_restarts(monkeypatch):
     assert receipt["output"] == policy.digest(result)
 
 
+def test_a_merged_promise_leaves_no_gap_in_the_numbers(monkeypatch):
+    def merge(prompt, job, schema):
+        verdict = model_response(prompt, job, schema)
+        if schema is board.DashboardRevision and len(job["candidate"]["promises"]) == 3:
+            verdict.unchanged, verdict.remove = False, ["P2"]
+            verdict.issues = ["P3 (C3) has no deadline.", "P2 covers the alarm."]
+        return verdict
+
+    monkeypatch.setattr(policy, "ask", merge)
+    result, receipt = board.reviewed_proposal("C1 Morgan Tester\nC3 Report anomalies")
+    assert [(p["id"], p["clauses"]) for p in result["promises"]] == [("P1", ["C1"]), ("P2", ["C3"])]
+    # The notes follow. One about the removed promise must not point at another.
+    assert result["issues"] == ["P2 (C3) has no deadline.", "a merged promise covers the alarm."]
+    assert receipt["output"] == policy.digest(result)
+    # Here P3 is the plan's own word, so nothing is renumbered.
+    result, _ = board.reviewed_proposal("C1 Morgan Tester\nC3 Report P3 anomalies")
+    assert [p["id"] for p in result["promises"]] == ["P1", "P3"]
+    assert result["issues"][0] == "P3 (C3) has no deadline."
+
+
 def test_unauthorized_relay_job(case):
     from examples.dashboard.bridge import perform
 

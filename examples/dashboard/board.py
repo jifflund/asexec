@@ -236,7 +236,20 @@ plain, an unanswered question needs no further change.""",
         receipt = json.loads((Path(tmp) / "reviews.jsonl").read_text())
     for row in result["promises"]:
         row["commitment"] = worded(row)
+    result = numbered(result, plan)
     return result, dict(receipt, output=digest(result))
+
+
+def numbered(proposal, plan):
+    """Count P1, P2, P3. A merge during review removes one, and no history explains that gap."""
+    label = r"\bP[1-9]\d{0,2}\b"
+    ids = [p["id"] for p in proposal["promises"]]
+    if re.search(label, plan) or not all(re.fullmatch(label, i) for i in ids):
+        return proposal  # The plan has its own P labels, or a later check refuses these IDs.
+    notes = re.findall(label, "\n".join([*proposal["issues"], proposal["summary"]]))
+    new = dict.fromkeys(notes, "a merged promise")
+    new.update((i, f"P{n}") for n, i in enumerate(sorted(ids, key=lambda i: int(i[1:])), 1))
+    return drafts.display(proposal, new)
 
 
 def worded(row):
