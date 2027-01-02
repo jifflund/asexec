@@ -21,7 +21,9 @@ when they have the same signers, the same value in applies and concern the same 
   it in the promise whose check would notice the trigger. Never copy it into the promises it
   affects. If the plan names who must act on it, those people must sign the promise that holds it.
 - Rules for what the same people must do when things go wrong during the run are one promise, with
-  one line for each trigger, unless the plan asks for separate records.
+  one line for each trigger, unless the plan asks for separate records. It is After run, also if
+  the plan states the rule beside a check that is due before the run. A promise that is finished
+  before the run cannot show that someone acted during it, so never hide such a rule there.
 - If one record would prove two duties of the same people at the same stage, they are one promise.
 - A rule stated in several clauses is one promise that cites every one of them.
 Keep two promises only if the signers differ, or if the plan requires one result before the
