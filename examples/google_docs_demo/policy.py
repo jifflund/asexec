@@ -403,6 +403,9 @@ def ask(prompt, job, schema_type):
                     # and still skip the host's hooks, skills, plugins and CLAUDE.md files.
                     "--bare" if os.getenv("ANTHROPIC_API_KEY") else "--safe-mode",
                     "--no-session-persistence",
+                    # Fixed, so speed and quality do not depend on personal settings.
+                    "--effort",
+                    "high",
                     "--tools",
                     "",
                     "--strict-mcp-config",
@@ -515,7 +518,15 @@ def review_candidates(plan, response, people=None, *, authored=False, commitment
         if not row.actors or (people and set(row.actors) - set(people)):
             issues.append(f"{row.id} needs an authorized signer.")
     # Only explicit clause labels imply a coverage checklist. "Room C1" is data.
-    labels = set(re.findall(r"(?m)^[ \t•*-]*(C\d+)\b", plan))
+    # Lines the notes name as skipped, such as a tutorial, need no second warning.
+    noted = set()
+    for first, last in re.findall(r"\bL(\d+)(?:(?: to |-|–)L?(\d+))?", " ".join(parsed.issues)):
+        noted.update(range(int(first), min(int(last or first), len(lines)) + 1))
+    labels = {
+        m[1]
+        for i, line in enumerate(lines, 1)
+        if i not in noted and (m := re.match(r"[ \t•*-]*(C\d+)\b", line))
+    }
     if labels - covered:
         issues.append("Review unmatched sources " + ", ".join(sorted(labels - covered)))
     if not ids:

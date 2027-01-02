@@ -62,7 +62,9 @@ let linkedDocsEnabled = false;
 let imports = [];
 const awaited = new Set();
 const drafts = new Map();
-const removedImports = new Set(JSON.parse(sessionStorage.getItem("asexec-removed-imports") || "[]"));
+const removedImports = new Set(
+  JSON.parse(sessionStorage.getItem("asexec-removed-imports") || "[]"),
+);
 const pendingImports = () => imports.filter((x) => !x.run);
 const wantedRun = () => new URLSearchParams(location.search).get("run");
 function noteImports(found = []) {
@@ -139,16 +141,15 @@ function importPage(x) {
     next +
     "</section></div>";
   if (x.error) {
-    main.innerHTML =
-      heading(
-        "Import failed",
-        "<span>" + escape(x.error) + "</span><span>Nothing was saved.</span>",
-        "failed",
-        '<div class="actions">' +
-          button("retryImport", "Try again", "primary") +
-          button("removeImport", "Remove") +
-          "</div>",
-      );
+    main.innerHTML = heading(
+      "Import failed",
+      "<span>" + escape(x.error) + "</span><span>Nothing was saved.</span>",
+      "failed",
+      '<div class="actions">' +
+        button("retryImport", "Try again", "primary") +
+        button("removeImport", "Remove") +
+        "</div>",
+    );
     $("retryImport").onclick = () => {
       addDocument();
       const draft = drafts.get(x.id);
@@ -171,7 +172,7 @@ function importPage(x) {
       "importing",
       '<span class="next-label">Nothing for you to do</span><span>Your promises appear below when they are ready.</span>',
     ) +
-    '<div class="box"><div class="agent-progress"><i></i><span>Working on the promises. Usually under 2 minutes, up to 10 for longer plans.</span><small data-import="' +
+    '<div class="box"><div class="agent-progress"><i></i><span>Working on the promises. Usually about 5 minutes, up to 10 for longer plans.</span><small data-import="' +
     escape(x.id) +
     '" aria-hidden="true">' +
     importTime(x) +
@@ -208,8 +209,7 @@ async function loadBoard(view) {
   // Display current names without rewriting the signed packets or historical events.
   for (const r of runs) {
     originalRegisters.set(r, structuredClone(r));
-    for (const key of Object.keys(r.sources || {}))
-      r.sources[key] = displayText(r.sources[key], r);
+    for (const key of Object.keys(r.sources || {})) r.sources[key] = displayText(r.sources[key], r);
     r.roles = Object.fromEntries(
       Object.entries(r.roles || {}).map(([name, title]) => [displayActor(name, r), title]),
     );
@@ -217,7 +217,14 @@ async function loadBoard(view) {
       for (const field of ["text", "owners", "need", "new", "reason"]) {
         if (typeof change[field] === "string") change[field] = displayText(change[field], r);
       }
+      if (change.after) {
+        for (const field of ["text", "need", "summary"])
+          if (change.after[field]) change.after[field] = displayText(change.after[field], r);
+        change.after.names = change.after.names.map((name) => displayActor(name, r));
+      }
       if (change.original) {
+        if (change.original.summary)
+          change.original.summary = displayText(change.original.summary, r);
         change.original.note = displayText(change.original.note, r);
         for (const signer of change.original.signers || [])
           signer.name = displayActor(signer.name, r);
@@ -276,6 +283,8 @@ async function submitKey(data) {
   }
 }
 function fail(error) {
+  // The error says what to do now. "You can still save this" would contradict it.
+  $("workspaceChanged")?.remove();
   if (drawer.open && $("error")) $("error").textContent = error.message;
   else toast(error.message);
 }
@@ -285,7 +294,7 @@ function agentProgress(action) {
       revise: "Checking the original document and preparing a new revision",
       identity: "Recording your name",
       updateSource: "Reading the revised plan and rebuilding promises",
-      addPlan: "Drafting the promises · usually under 2 minutes",
+      addPlan: "Drafting the promises · usually about 5 minutes",
       report: "Reviewing evidence and requesting signatures",
       extract: "Reading the plan and reviewing promises",
       request:
@@ -343,16 +352,19 @@ function completeAction(action) {
     ? "Source changed · review required"
     : {
         snapshot: "Plan saved",
-        updateSource: r.events.at(-1)?.kind === "restoreSource"
-          ? "Original source restored · signatures checked"
-          : r.title + " updated · " + extracted(r),
+        updateSource:
+          r.events.at(-1)?.kind === "restoreSource"
+            ? "Original source restored · signatures checked"
+            : r.title + " updated · " + extracted(r),
         addPlan: extracted(r),
         revise: "New revision started",
         report: "Evidence recorded · signatures requested",
         document: "Plan added · ready to extract",
         extract: extracted(r),
         request: "Signature requests created",
-        publish: "Promises saved to the " + (r.publication?.mode === "private copy" ? "private copy" : "Google Doc"),
+        publish:
+          "Promises saved to the " +
+          (r.publication?.mode === "private copy" ? "private copy" : "Google Doc"),
         decide:
           n +
           (n === 1 ? " signature verified" : " signatures verified") +
@@ -398,7 +410,8 @@ async function dispatch(action, afterSave) {
     saved = true;
     if (active.sourceChanged || action.kind.startsWith("verify")) return checks();
     if (action.kind === "publish") return workflowStep(0);
-    if (action.kind === "updateSource" && active.events.at(-1)?.kind === "restoreSource") return checks();
+    if (action.kind === "updateSource" && active.events.at(-1)?.kind === "restoreSource")
+      return checks();
     if (afterSave) return afterSave();
     if (["extract", "addPlan", "updateSource", "revise"].includes(action.kind))
       return reviewBatch("promise");
@@ -457,13 +470,17 @@ function addDocument() {
     panel(
       "Add plan",
       input("docName", "Experiment name") +
-        area("docURL", linkedDocsEnabled ? "Google Doc link" : "Plan text", "", linkedDocsEnabled ? 2 : 10) +
-        "<p id=addHelp>AsExec drafts the promises and requests the signatures. This usually takes under 2 minutes." +
+        area(
+          "docURL",
+          linkedDocsEnabled ? "Google Doc link" : "Plan text",
+          "",
+          linkedDocsEnabled ? 2 : 10,
+        ) +
+        "<p id=addHelp>AsExec drafts the promises and requests the signatures. This usually takes about 5 minutes." +
         (linkedDocsEnabled ? " No Google Doc? Paste the plan text instead." : "") +
         "</p>" +
         errors(),
-      button("cancel", "Cancel") +
-        button("extractPlan", "Add plan", "primary"),
+      button("cancel", "Cancel") + button("extractPlan", "Add plan", "primary"),
     );
     $("cancel").onclick = () => drawer.close();
     $("extractPlan").onclick = () => {
@@ -486,8 +503,7 @@ function addDocument() {
       input("docURL", "Google Doc link") +
       "<p id=addHelp>AsExec drafts the promises from this Doc.</p>" +
       errors(),
-    button("cancel", "Cancel") +
-      button("save", "Add plan", "primary"),
+    button("cancel", "Cancel") + button("save", "Add plan", "primary"),
   );
   $("cancel").onclick = () => drawer.close();
   $("save").onclick = () =>
@@ -510,7 +526,12 @@ function managedPromise(p) {
     p,
     p ? "Edit " + p.id : "Add promise",
     input("promiseTitle", "Title", p?.summary) +
-      area("text", "Do · one step per line", parts.steps.join("\n"), Math.max(3, parts.steps.length + 1)) +
+      area(
+        "text",
+        "Do · one step per line",
+        parts.steps.join("\n"),
+        Math.max(3, parts.steps.length + 1),
+      ) +
       '<div id="requirement">' +
       input("need", "Proof", p?.need) +
       "</div>" +
@@ -523,10 +544,16 @@ function managedPromise(p) {
         p?.signers.map((s) => s.name).join(", "),
       ) +
       "<small>Type a name or title. Use Enter to select and a comma to add another signer.</small>" +
-      input("clauses", "Where the plan says this · C2 is section C2, L68 is line 68", p?.clauses?.join(" ")) +
+      input(
+        "clauses",
+        "Where the plan says this · C2 is section C2, L68 is line 68",
+        p?.clauses?.join(" "),
+      ) +
       (p ? area("reason", "Why is it changing?") : "") +
       (p
-        ? "<p>Only " + p.id + " needs signing again. Other promises keep their signatures and evidence.</p>"
+        ? "<p>Only " +
+          p.id +
+          " needs signing again. Other promises keep their signatures and evidence.</p>"
         : "<p>Only this promise needs signing. Other promises keep their signatures and evidence.</p>"),
     p ? "Save revision" : "Add promise",
     () => ({
@@ -780,10 +807,7 @@ function nextTask(r) {
   }
   const failed = r.rows.find(
     (p) =>
-      p.phase === phase &&
-      p.note &&
-      p.outcome !== "fulfilled" &&
-      p.signers.every((s) => s.result),
+      p.phase === phase && p.note && p.outcome !== "fulfilled" && p.signers.every((s) => s.result),
   );
   if (failed)
     return task(
@@ -858,7 +882,14 @@ function experimentStatus(r, next) {
     unsigned && quantity(unsigned, "signature"),
     unrecorded && quantity(unrecorded, "evidence item"),
   ].filter(Boolean);
-  const todo = missing.length ? "Still missing: " + missing.join(", ") : next.title;
+  const failed = rows.filter(broken).map((p) => p.id);
+  const todo =
+    [
+      failed.length && "Did not pass: " + failed.join(", "),
+      missing.length && "Still missing: " + missing.join(", "),
+    ]
+      .filter(Boolean)
+      .join(". ") || next.title;
   const [tone, headline, why] = r.archived
     ? ["later", "Deleted", "The record is kept"]
     : r.stopped
@@ -866,7 +897,11 @@ function experimentStatus(r, next) {
       : ended && !r.pre
         ? ["failed", "Problem with this run", next.title]
         : r.sourceChanged
-          ? ["incomplete", ended ? "Run ended. Not finished yet" : "Don’t run yet", "The plan changed"]
+          ? [
+              "incomplete",
+              ended ? "Run ended. Not finished yet" : "Don’t run yet",
+              "The plan changed",
+            ]
           : r.post
             ? ["passed", "All done", "The run ended and everything is signed"]
             : r.simulationComplete
@@ -880,10 +915,24 @@ function experimentStatus(r, next) {
                     : r.pre
                       ? ["incomplete", "Almost ready", "Only the final check is left"]
                       : ["incomplete", "Don’t run yet", todo];
-  const waiting = r.rows.flatMap((p) =>
-    p.signers.filter((s) => s.packets && Object.keys(s.packets).length && s.name !== operator),
+  const signing = new Set(
+    r.rows.flatMap((p) =>
+      p.signers
+        .filter((s) => s.packets && Object.keys(s.packets).length && s.name !== operator)
+        .map((s) => s.name),
+    ),
   );
-  const mine = next.tone !== "waiting" && next.step !== "checks" && !r.archived;
+  const proving = new Set(
+    rows
+      .filter((p) => !p.note && p.canReport && !isMine(p))
+      .flatMap((p) => p.signers.map((s) => s.name))
+      .filter((name) => !signing.has(name)),
+  );
+  const others = [
+    signing.size && nameList(signing) + " must sign",
+    proving.size && nameList(proving) + " must add evidence",
+  ].filter(Boolean);
+  const mine = next.tone !== "waiting" && next.step !== "checks" && !next.optional && !r.archived;
   return (
     '<button class="status ' +
     tone +
@@ -896,11 +945,11 @@ function experimentStatus(r, next) {
     "</strong><span>" +
     escape(why) +
     "</span><span><b>You:</b> " +
-    escape(mine ? (next.label === "Record completed run" ? next.title : next.label) : "Nothing to do") +
-    "</span><span><b>Others:</b> " +
     escape(
-      waiting.length ? nameList(waiting.map((s) => s.name)) + " must sign" : "Nothing to do",
+      mine ? (next.label === "Record completed run" ? next.title : next.label) : "Nothing to do",
     ) +
+    "</span><span><b>Others:</b> " +
+    escape(others.join(". ") || "Nothing to do") +
     "</span></button>"
   );
 }
@@ -1042,7 +1091,9 @@ function workflowStep(i) {
             jsonBlock("Plan SHA-256", r.plan) +
             "</section>"
         : `<section><h2>${escape(r.title)}</h2><a href="https://docs.google.com/document/d/${escape(r.doc)}/edit" rel="noreferrer" target="_blank">Open source plan ↗</a>${r.publication ? "<p>Accepted promises · v" + r.publishedVersion + " · " + r.publication.mode + "</p>" + (r.publication.mode === "private copy" ? '<a target="_blank" rel="noreferrer" href="https://docs.google.com/document/d/' + escape(r.publication.document) + '/edit">Open working copy ↗</a>' : "") : ""}${r.plan ? jsonBlock("Plan SHA-256", r.plan) : ""}</section>` +
-            (r.sourceStatus?.error ? "<p class=alert>" + escape(r.sourceStatus.error) + "</p>" : "") +
+            (r.sourceStatus?.error
+              ? "<p class=alert>" + escape(r.sourceStatus.error) + "</p>"
+              : "") +
             (update ? "<p>" + updateNotice + "</p>" : "") +
             (publish
               ? "<p>Optional · Save the promises at the end of this Doc, or in a private copy if it is view-only. Anyone with access to it can read the promises and signer names.</p>"
@@ -1055,7 +1106,9 @@ function workflowStep(i) {
         (publish ? button("publish", "Save promises to Google Doc") : "") +
         (r.sourceChanged ? "" : button("newDoc", "Add plan")) +
         (canExtract(r) ? button("extract", "Extract promises", "primary") : "") +
-        (update ? button("updateSource", r.sourceStatus ? "Update now" : "Update from source") : "") +
+        (update
+          ? button("updateSource", r.sourceStatus ? "Update now" : "Update from source")
+          : "") +
         (r.runRecord && r.sourceChanged
           ? button("verifySource", "Check original source", "primary")
           : ""),
@@ -1171,9 +1224,7 @@ function reviewBatch(phase) {
             p.canReport &&
             (!p.evidenceRequest || p.signers.some((s) => s.resultAt && !s.result)))),
   );
-  const editable = promise
-    ? active.editable
-    : rows.some((p) => p.canReport);
+  const editable = promise ? active.editable : rows.some((p) => p.canReport);
   panel(
     promise ? "Review promises" : phases[phase] + " · Evidence",
     "<section><h3>" +
@@ -1203,21 +1254,15 @@ function reviewBatch(phase) {
           (p) => `<section><h3>${p.id} · ${escape(promiseName(p))}</h3>${promiseFields(p)}
  ${sourceText(p)}
  <p class="sub">${escape(p.signers.map((s) => personLabel(s.name, p)).join(", "))}</p>
- ${promise ? "" : "<p>" + escape(p.note ? p.outcome + " · " + p.note : "Missing") + "</p>"}
+ ${promise ? "" : "<p>" + escape(p.note ? (outcomes[p.outcome] || p.outcome) + " · " + p.note : "Missing") + "</p>" + (p.record ? when("Added by", p.record.actor, p.record.at) : "")}
  ${
    !promise && !active.imported && !p.note && !open(p)
      ? sub(evidenceBlocked(p))
      : open(p)
-     ? options("outcome" + p.id, "Outcome", [
-         ["", "Choose outcome"],
-         ["fulfilled", "Fulfilled"],
-         ["violated", "Violated"],
-         ["blocked", "Blocked"],
-         ["not verified", "Not verified"],
-       ]) + area("note" + p.id, "Observation and evidence", "", 2)
-     : ""
+       ? chooseOutcome("outcome" + p.id) + area("note" + p.id, "Observation and evidence", "", 2)
+       : ""
  }
- <button data-open="${p.id}">${promise || !canRecord(p) ? "Review" : "Record evidence"}</button></section>`,
+ ${open(p) ? "" : `<button data-open="${p.id}">${promise || !canRecord(p) ? "Review" : "Change evidence"}</button>`}</section>`,
         )
         .join("") +
       errors(),
@@ -1245,6 +1290,10 @@ function reviewBatch(phase) {
   drawer.querySelectorAll("[data-open]").forEach(
     (b) =>
       (b.onclick = () => {
+        if ([...drawer.querySelectorAll("textarea")].some((x) => x.value.trim())) {
+          $("error").textContent = "Save what you typed first.";
+          return;
+        }
         const p = rows.find((p) => p.id === b.dataset.open);
         if (promise || !canRecord(p)) inspect(p);
         else resultForm(p);
@@ -1253,17 +1302,13 @@ function reviewBatch(phase) {
   if ($("requestBatch"))
     $("requestBatch").onclick = () => {
       if (gaps) {
-        const all = rows
-          .filter(open)
-          .map((p) => ({
-            id: p.id,
-            outcome: $("outcome" + p.id).value,
-            note: $("note" + p.id).value,
-          }));
+        const all = rows.filter(open).map((p) => ({
+          id: p.id,
+          outcome: $("outcome" + p.id).value,
+          note: $("note" + p.id).value,
+        }));
         const entries = all.filter((e) => e.note.trim() || e.outcome);
-        const missing = entries.length
-          ? entries.find((e) => !e.note.trim() || !e.outcome)
-          : all[0];
+        const missing = entries.length ? entries.find((e) => !e.note.trim() || !e.outcome) : all[0];
         if (missing) {
           $("error").textContent = "Choose an outcome and add evidence for " + missing.id + ".";
           $(missing.outcome ? "note" + missing.id : "outcome" + missing.id).focus();
@@ -1517,7 +1562,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
           row?.summary,
           kind === "evidence"
             ? "<h3>Evidence to sign</h3><p><strong>" +
-                escape(d.outcome) +
+                escape(outcomes[d.outcome] || d.outcome) +
                 "</strong> · " +
                 escape(describe(d.note)) +
                 "</p>" +
@@ -1599,7 +1644,11 @@ function decisions(kind, rows, session, cover, fromRow = false) {
                 promiseFields(packet.promise) +
                 when("Requested", packet.request.actor, packet.request.at) +
                 (kind === "evidence"
-                  ? "<p>" + escape(packet.outcome + " · " + describe(packet.note)) + "</p>"
+                  ? "<p>" +
+                    escape(
+                      (outcomes[packet.outcome] || packet.outcome) + " · " + describe(packet.note),
+                    ) +
+                    "</p>"
                   : kind === "delete"
                     ? "<p>" + escape(describe(packet.request.reason)) + "</p>"
                     : "") +
@@ -1671,7 +1720,10 @@ function decisions(kind, rows, session, cover, fromRow = false) {
         return decisions(kind, rows);
       }
       if (await switchOperator(operator, true))
-        decisions(kind, active.rows.filter((p) => ids.includes(p.id)));
+        decisions(
+          kind,
+          active.rows.filter((p) => ids.includes(p.id)),
+        );
     };
   for (const copy of drawer.querySelectorAll("[data-copy]"))
     copy.onclick = async () => {
@@ -1817,8 +1869,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
     .querySelectorAll("[data-download]")
     .forEach(
       (b) =>
-        (b.onclick = () =>
-          exportJson("request", { payload: pending[b.dataset.download].payload })),
+        (b.onclick = () => exportJson("request", { payload: pending[b.dataset.download].payload })),
     );
   if ($("submitDecisions"))
     $("submitDecisions").onclick = async () => {
@@ -1865,8 +1916,7 @@ if (managed)
         notice.id = "workspaceChanged";
         notice.className = "agent-progress";
         notice.setAttribute("role", "status");
-        notice.textContent =
-          "The workspace changed. Copy any draft you want to keep, then close this window to see updates.";
+        notice.textContent = "Someone else just saved a change. You can still save this.";
         drawer.querySelector(".panelhead").after(notice);
       }
       const typing = document.activeElement?.matches("input,select");

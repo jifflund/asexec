@@ -484,10 +484,12 @@ def test_equal_permissions_and_idempotency(gateway):
         gateway.change(first, data | {"title": "Changed"}, "MCP")
     action = dict(kind="comment", id="P1", run=run, revision=2, note="Reviewed", operationId="post")
     gateway.change(second, action, "MCP")
-    with pytest.raises(policy.RuleError, match="changed register"):
-        gateway.change(first, action, "MCP")
+    # Two people may comment at the same moment.
+    gateway.change(first, action, "MCP")
     assert len(gateway.view(first)["runs"]) == 1
     r = gateway.view(first)["runs"][0]
+    assert r["events"][-1]["actor"] == first.name
+    r["events"].pop()
     assert r["events"][-1]["actor"] == second.name
     assert r["events"][-1]["account"] == second.account
     assert r["events"][-1]["identitySource"] == "authenticated"
@@ -566,6 +568,8 @@ def test_claude_review_contract(monkeypatch, key):
         assert command[0] == "claude" and "--strict-mcp-config" in command
         assert ("--bare" in command, "--safe-mode" in command) == (bool(key), not key)
         assert command[command.index("--tools") + 1] == ""
+        # Import speed must not depend on the personal settings of whoever runs it.
+        assert command[command.index("--effort") + 1] == "high"
         assert kw["input"].startswith("Review")
         return subprocess.CompletedProcess(
             command, 0, stdout=json.dumps({"structured_output": {"missing": []}})
@@ -927,7 +931,23 @@ def test_names_are_unique_until_deleted(gateway):
     # Deleting frees the name.
     r = board.lookup(gateway.view(person)["runs"], first)
     act("archive", run=first, revision=r["revision"], reason="Old")
-    assert gateway.change(person, plan(), "MCP") not in (first, second)
+    third = gateway.change(person, plan(), "MCP")
+    assert third not in (first, second)
+
+    def restore():
+        r = board.lookup(gateway.view(person)["runs"], first)
+        return act("restore", run=first, revision=r["revision"], reason="Needed again")
+
+    # Both views say who deleted it. Its signed name stays, so it cannot return beside another.
+    gone = board.lookup(gateway.tool(person, "list_experiments", {})["experiments"], first)
+    assert (gone["deletedBy"]["actor"], gone["deletedBy"]["reason"]) == ("Fake CEO", "Old")
+    assert gone["deletedBy"]["at"]
+    with pytest.raises(policy.RuleError, match="Another experiment is now called “Test”"):
+        restore()
+    r = board.lookup(gateway.view(person)["runs"], third)
+    act("archive", run=third, revision=r["revision"], reason="Swap")
+    assert restore() == first
+    assert "deletedBy" not in board.lookup(gateway.view(person)["runs"], first)
 
 
 LOCAL = "http://127.0.0.1:8787"

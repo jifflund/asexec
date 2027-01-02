@@ -182,10 +182,17 @@ Do this after signing, so a wrong reset is visible.
 | Add a promise | It gets the next ID and only it needs signing |
 | Ask to delete it, then decline | It stays |
 | Ask to delete it, then withdraw | It stays |
-| Ask to delete it, then approve | It is gone from the list. **Edited & deleted** keeps its text, reason and time |
+| Ask to delete it, then approve | It is gone from the list. **Edited & deleted** keeps its text, reason, who and when |
 | Add, change and remove a comment | Each is in history with who and when. No signature changes |
 
 Every one of these can be done completely in the dashboard and completely over MCP.
+
+**Two people at once.** Mary saves something while John has a window open.
+
+| Mary | John |
+| --- | --- |
+| Comments, or edits another promise | His open window still saves. Nothing either of them did is lost |
+| Edits the same promise first | His save is refused. It says Mary changed it. What he typed stays on screen |
 
 ### 9 · Add evidence without waiting
 
@@ -199,10 +206,12 @@ Must be true:
 
 - As soon as your own promises are signed you can add evidence to **any** before-run promise,
   yours or not, signed by its owner or not.
-- The promise and its history show who added the evidence and when.
+- The list, the promise and its history show who added the evidence and when.
+- No outcome is chosen for you. A click outside the window does not throw away what you typed.
 - Evidence after the run cannot be added yet.
 - The only thing left for you is other people's work, and the page says whose.
-- Empty evidence, or evidence that does not fit the promise, is refused with a clear reason.
+- Empty evidence, or evidence that does not fit the promise, is refused. It says what to add for
+  each promise. Adding that is enough.
 
 ### 10 · Be someone else
 
@@ -259,7 +268,8 @@ An edit is refused. The status says the run ended and is not finished.
 Must be true:
 
 - Anyone can add evidence to any after-run promise.
-- An outcome other than "fulfilled" does not turn green, even when everyone signs it.
+- An outcome other than "fulfilled" does not turn green, even when everyone signs it. The status
+  names the promise that did not pass.
 - Corrected evidence needs signing again. History keeps the old text, who changed it and why.
 - Removed evidence opens the item again.
 
@@ -286,7 +296,8 @@ Read all of it, not a sample.
 ### 18 · Delete and restore the experiment
 
 Delete it with a reason, find it under Deleted, and restore it. Its signatures and history are
-unchanged. Both actions show who and when. Its name can be reused while it is deleted.
+unchanged. Both actions show who and when, and the Deleted list does too. Its name can be reused
+while it is deleted. It cannot be restored beside a new experiment with that name.
 
 ## Read the promises like a skeptic
 

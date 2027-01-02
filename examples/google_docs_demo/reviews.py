@@ -178,7 +178,7 @@ def _loop(work, step, candidate, review, *, together=1):
         before = digest(candidate)
         if together > 1:
             with ThreadPoolExecutor(together) as pool:
-                verdicts = list(pool.map(lambda _: review(deepcopy(candidate)), range(together)))
+                verdicts = list(pool.map(review, [deepcopy(candidate) for _ in range(together)]))
         else:
             verdicts = [review(candidate)]
         for revised, clean in verdicts:

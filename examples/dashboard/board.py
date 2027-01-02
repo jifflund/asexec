@@ -115,6 +115,28 @@ PROMISE_RULES = Path(__file__).with_name("promises.md").read_text()
 READER = Path(__file__).with_name("reader.md").read_text()
 
 
+class EvidenceGap(policy.BaseModel):
+    model_config = policy.ConfigDict(extra="forbid", strict=True)
+    id: str
+    add: str
+
+
+class EvidenceGaps(policy.BaseModel):
+    model_config = policy.ConfigDict(extra="forbid", strict=True)
+    missing: list[EvidenceGap]
+
+
+# The same rules as the practice exercise, for real work and with a reason for each gap.
+EVIDENCE_REVIEW = (
+    "Review team evidence for relevance before the signers read it. "
+    "Flag results that were only simulated or imagined, unless the promise itself asks for a "
+    "simulation.\n"
+    "For each gap return the ID and, in add, one short plain sentence telling the person which "
+    "fact to write down. Name every fact that is missing. Ask for the fact. Never suggest an "
+    "answer.\n" + reviews.EVIDENCE[reviews.EVIDENCE.index("The note itself") :]
+)
+
+
 class Questions(policy.BaseModel):
     """What someone who has not seen the plan could not follow."""
 
@@ -339,11 +361,15 @@ def resolve_automatic(runs, action):
     return dict(action, revision=run["revision"])
 
 
+def same_title(run, title):
+    return not run.get("archived") and run["title"].casefold() == title.casefold()
+
+
 def unused_title(runs, title):
     """Experiments may share a Google Doc. The name tells them apart."""
     title = field(title, 160)
     require(
-        all(r.get("archived") or r["title"].casefold() != title.casefold() for r in runs),
+        not any(same_title(r, title) for r in runs),
         f"An experiment named “{title}” already exists. Choose another name.",
     )
     return title
@@ -390,9 +416,77 @@ def event(run, actor, at, kind, message, **extra):
             actor=actor,
             kind=kind,
             message=message,
+            revision=run["revision"],
             **deepcopy(extra),
         )
     )
+
+
+def unchanged(run, a):
+    """Many people work at once. Refuse a save only if what it is about has changed since.
+
+    Signatures, comments, evidence and edits on other promises never stand in the way."""
+    seen = a["revision"]
+    if seen == run["revision"]:
+        return
+    require(isinstance(seen, int) and seen < run["revision"], "Read the experiment again first.")
+    kind = a["kind"]
+    mine = {a["id"]} if a.get("id") else {e["id"] for e in a.get("entries") or []}
+    mine |= {d["id"] for d in a.get("decisions") or []}
+    for e in reversed(run["events"]):
+        # Events saved by older versions have no revision, so nobody can tell.
+        at = e.get("revision", seen + 1)
+        if at <= seen:
+            return
+        if "revision" not in e:
+            touched = mine or {run["title"]}
+        elif e["kind"] in ("edit", "delete", "withdrawDelete", "result", "deleteEvidence"):
+            touched = {e["id"]}
+        elif e["kind"] == "decide":
+            touched = e["before"].keys() - e["after"].keys()
+        elif e["kind"] in ("editComment", "deleteComment"):
+            touched = {run["title"]} if e["commentSeq"] == a.get("commentSeq") else set()
+        elif e["kind"] in QUIET:
+            continue
+        else:
+            touched = mine or {run["title"]}
+        if mine:
+            touched = touched & mine
+        elif kind in ("add", "editComment", "deleteComment"):
+            touched = touched & {run["title"]}
+        if touched and kind != "comment":
+            did = "deleted" if e["kind"] == "decide" else "changed"
+            raise policy.RuleError(
+                f"{e['actor']} {did} {', '.join(sorted(touched))} while you had it open. "
+                "Copy anything you typed, close this and open it again."
+            )
+
+
+# These leave the wording and evidence of every promise as they were.
+QUIET = {
+    *("comment", "add", "decision", "request", "approval", "verifyPre", "verifyPost", "wording"),
+}
+
+
+def same_request(ours, theirs):
+    """Editing another promise renumbers the register. This request stays the same."""
+
+    def core(payload):
+        data = json.loads(payload)
+        if "assignedRequest" in data:
+            data["assignedRequest"] = core(data["assignedRequest"])
+        return {k: v for k, v in data.items() if k not in ("version", "register")}
+
+    return ours == theirs or core(ours) == core(theirs)
+
+
+def current_request(run, choice, actor, people, target=None):
+    """The request waiting for this person, or for the one an administrator signs for."""
+    row = next((p for p in run["rows"] if p["id"] == choice["id"]), None)
+    for s in row["signers"] if row else ():
+        if s["name"] == target or (not target and display_name(people, s["name"]) == actor):
+            payload = s["packets"].get(choice["kind"])
+            return administrator_packet(payload, people[actor]) if payload and target else payload
 
 
 def demo_profiles(state):
@@ -987,12 +1081,12 @@ def ask(run, a, actor, at, people):
                 for p in rows
                 if not p["record"].get("simulated")
             }
-            instructions = (
-                "Review team evidence for relevance. Flag simulated or hypothetical outcomes. "
-                + reviews.EVIDENCE[reviews.EVIDENCE.index("Return only IDs") :]
+            gaps = policy.ask(EVIDENCE_REVIEW, claims, EvidenceGaps).missing
+            require({g.id for g in gaps} <= claims.keys(), "Invalid evidence review. Try again.")
+            require(
+                not gaps,
+                "Not saved yet. Please add:\n" + "\n".join(f"{g.id} · {g.add}" for g in gaps),
             )
-            review = policy.ask(instructions, claims, reviews.EvidenceReview)
-            require(not review.missing, "Clarify the evidence for " + ", ".join(review.missing))
     for p in rows:
         for s in p["signers"]:
             s.pop(kind + "Receipt", None)
@@ -1019,7 +1113,10 @@ def lookup(items, id):
     return result
 
 
-def remember(run, p, reason, at, new=None):
+def remember(run, p, reason, at, actor, row=None, **extra):
+    """Keep what was edited or deleted, who did it, and what replaced it."""
+    if row:
+        extra["after"] = dict(specification(row), summary=row.get("summary"))
     run["history"].append(
         dict(
             id=p["id"],
@@ -1030,9 +1127,30 @@ def remember(run, p, reason, at, new=None):
             need=p["need"],
             original=deepcopy(p),
             reason=reason,
-            new=new,
+            new=row["text"] if row else None,
+            actor=actor,
+            **extra,
         )
     )
+
+
+def credit(run):
+    """Older edits and deletions did not name the person. Their events do."""
+    for old in run["history"]:
+        if old.get("actor") or not old.get("at"):
+            continue
+        at = datetime.fromisoformat(old["at"])
+        found = (
+            e["actor"]
+            for e in run["events"]
+            if e.get("id") == old["id"]
+            and (
+                e["kind"] == "decision" and e["at"] == old["at"]
+                if old["new"] is None
+                else e["kind"] == "edit" and datetime.fromisoformat(e["at"]) >= at
+            )
+        )
+        old["actor"] = next(found, None)
 
 
 def need_admin(admin, name):
@@ -1072,10 +1190,12 @@ def decide(run, a, people, at, actor, *, admin=False):
             "A fake administrator can only cover fake signers.",
         )
     for item in decisions:
-        p = lookup(run["rows"], item["id"])
         kind = item["kind"]
         name = target or item["name"]
-        signer = next((s for s in p["signers"] if s["name"] == name), None)
+        p = next((x for x in run["rows"] if x["id"] == item["id"]), None)
+        signer = next((s for s in p["signers"] if s["name"] == name), None) if p else None
+        if not signer or kind not in signer["packets"]:
+            unchanged(run, a)
         require(signer and kind in signer["packets"], "No pending request for that signer.")
         require(
             kind != "evidence" or signer["status"] == "approved", "Sign the promise itself first."
@@ -1102,14 +1222,13 @@ def decide(run, a, people, at, actor, *, admin=False):
             public_key=verifier["public_key"],
             **(dict(administrator=actor, forSigner=target) if target else {}),
         )
-        require(
-            valid(receipt, verifier, payload),
-            "Signature failed. Check signer, request and version.",
-        )
+        if not valid(receipt, verifier, payload):
+            unchanged(run, a)
+            raise policy.RuleError("Signature failed. Check signer, request and version.")
         if kind == "delete":
             req = p.pop("deleteRequest")
             if receipt["decision"] == "approve":
-                remember(run, p, req["reason"], at)
+                remember(run, p, req["reason"], at, actor, requestedBy=req["actor"])
                 run["rows"].remove(p)
                 reset(run, changed=())
         else:
@@ -1192,11 +1311,10 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         return plans.original(raw, published.get(run["doc"], []))
 
     kind = a["kind"]
+    require(run["managed"], "Start a new revision first.")
+    if kind != "decide":  # A signature is checked against the exact request instead.
+        unchanged(run, a)
     p = lookup(run["rows"], a["id"]) if a.get("id") else None
-    require(
-        run["managed"] and a["revision"] == run["revision"],
-        "Refresh and review the changed register.",
-    )
     if kind == "comment":
         require(p, "Choose a promise.")
         return field(a["note"])
@@ -1398,6 +1516,19 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         return a["reason"]
     require(kind in ("add", "edit"), "Unknown action.")
     pid = p["id"] if kind == "edit" and p else "P" + str(run["nextId"])
+    if kind == "edit" and p:
+        # Anything an edit leaves out stays as it is.
+        kept = dict(
+            title=p.get("summary"),
+            text=p["text"],
+            phase=p["phase"],
+            names=", ".join(specification(p)["names"]),
+            need=p["need"],
+            clauses=" ".join(p.get("clauses", [])),
+        )
+        if p["phase"] == "approval" and a.get("phase") not in (None, "approval"):
+            kept["need"] = None  # An approval has no proof to keep.
+        a = kept | {k: v for k, v in a.items() if v is not None}
     title = field(a["title"], 100) if (a.get("title") or "").strip() else None
     row = make_row(
         pid,
@@ -1405,14 +1536,12 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         a["phase"],
         [display_name(people, x.strip()) for x in a["names"].split(",")],
         a.get("need"),
-        a.get("clauses", "").replace(",", " ").split(),
+        (a.get("clauses") or "").replace(",", " ").split(),
     )
     if run.get("sourceType") == "snapshot":
         require(all(c in run["sources"] for c in row["clauses"]), "Unknown source passage.")
     if title:
         row["summary"] = title
-    elif kind == "edit" and p and row["text"] == p["text"] and p.get("summary"):
-        row["summary"] = p["summary"]
     if kind == "edit":
         require(
             p
@@ -1421,9 +1550,12 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         )
         if specification(row) == specification(p):
             # The title is a reading aid outside the signed text, so signatures still hold.
-            p["summary"] = row["summary"]
+            remember(run, p, field(a["reason"]), at, actor, row)
+            p.pop("summary", None)
+            if title:
+                p["summary"] = title
             return field(a["reason"])
-        remember(run, p, field(a["reason"]), at, row["text"])
+        remember(run, p, field(a["reason"]), at, actor, row)
         # Saving an edit always names a signer, so the import note no longer applies.
         run["review"] = [n for n in run["review"] if not n.startswith(pid + " has no signer.")]
         run["rows"][run["rows"].index(p)] = row
@@ -1600,7 +1732,7 @@ def current_comments(run):
 
 def manage_register(run, a, actor, at, people):
     kind = a["kind"]
-    require(run["revision"] == a["revision"], "Refresh and review the changed register.")
+    unchanged(run, a)
     detail = dict(reason=field(a["reason"]))
     if kind == "archive" or kind == "restore":
         require(
@@ -1652,6 +1784,15 @@ def manage_register(run, a, actor, at, people):
 
 
 class Board:
+    def waiting(self, action, choice, actor):
+        """The live form of a request someone has open, if it is still waiting."""
+        state = json.loads(self.raw())
+        run = next((r for r in state["runs"] if r["id"] == action.get("run")), None)
+        if run:
+            people = roster(state)
+            evaluate(run, people)
+            return current_request(run, choice, actor, people, action.get("forSigner"))
+
     def __init__(self, root):
         root = Path(root)
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1750,6 +1891,17 @@ class Board:
                 r["sources"] = plans.passages(r["sourceText"])
             if self.storage or any(e["kind"] == "updateSource" for e in r["events"]):
                 r["currentComments"] = current_comments(r)
+            if r.get("managed"):
+                credit(r)
+            if r.get("archived"):
+                r["deletedBy"] = next(
+                    (
+                        {k: e.get(k) for k in ("actor", "at", "reason")}
+                        for e in reversed(r["events"])
+                        if e["kind"] == "archive"
+                    ),
+                    None,
+                )
             if r.get("managed") and r.get("plan"):
                 r["sourceToken"] = source_token(r)
         self.pending_docs = {
@@ -2080,8 +2232,16 @@ class Board:
                 "Restore the deleted experiment first.",
             )
             if kind in ("archive", "restore", "updatePlan", "editComment", "deleteComment"):
+                others = [r for r in state["runs"] if r is not current]
                 if kind == "updatePlan" and a.get("title"):
-                    unused_title([r for r in state["runs"] if r is not current], a["title"])
+                    unused_title(others, a["title"])
+                # People signed this name, so a restored experiment keeps it.
+                taken = [r for r in others if same_title(r, current["title"])]
+                require(
+                    kind != "restore" or not taken,
+                    f"Another experiment is now called “{current['title']}”. "
+                    "Delete that one first, then restore this one.",
+                )
                 manage_register(current, a, actor, at, roster(state))
                 return rid
         if kind == "wording":
@@ -2164,11 +2324,10 @@ class Board:
             run = lookup(state["runs"], rid)
             phase = a.get("phase")
             require(
-                run.get("managed")
-                and phase in ("before", "post")
-                and a["revision"] == run["revision"],
+                run.get("managed") and phase in ("before", "post"),
                 "Review the current evidence report first.",
             )
+            unchanged(run, a)
             entries = a.get("entries")
             require(
                 a.get("accept") is True and isinstance(entries, list) and entries,
@@ -2368,19 +2527,9 @@ class Board:
                     person.get("demo") and not person.get("displayName") and "decisions" not in a,
                     "Choose the assigned fake person.",
                 )
-                row = lookup(run["rows"], choice["id"])
-                payload = next(
-                    (
-                        s["packets"].get(choice["kind"])
-                        for s in row["signers"]
-                        if (
-                            s["name"] == a["forSigner"]
-                            if "forSigner" in a
-                            else display_name(people, s["name"]) == actor
-                        )
-                    ),
-                    None,
-                )
+                payload = current_request(run, choice, actor, people, a.get("forSigner"))
+                if not payload or not same_request(payload, choice["payload"]):
+                    unchanged(run, dict(a, id=choice["id"]))
                 if "forSigner" in a:
                     need_admin(admin, a["forSigner"])
                     require(
@@ -2388,9 +2537,8 @@ class Board:
                         f"Nothing to sign. {choice['id']} is not waiting for {a['forSigner']}. "
                         "It may already be signed. Refresh to see what is left.",
                     )
-                    payload = administrator_packet(payload, person)
                 require(
-                    payload and payload == choice["payload"],
+                    payload and same_request(payload, choice["payload"]),
                     "Review the current request assigned to you first.",
                 )
                 require(choice["decision"] in ("approve", "decline"), "Choose approve or decline.")

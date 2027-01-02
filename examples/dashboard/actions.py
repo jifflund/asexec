@@ -73,10 +73,18 @@ class Add(Change):
     reason: str = ""
 
 
-class Edit(Add):
+class Edit(Change):
+    """Anything left out stays as it is."""
+
     kind: Literal["edit"]
     id: str
     reason: str
+    title: str | None = None
+    text: str | None = Field(default=None, description=Wording.description)
+    phase: Phase | None = None
+    names: str | None = None
+    clauses: str | None = None
+    need: str | None = None
 
 
 class Revise(Change):

@@ -105,6 +105,7 @@ def screen(
                     "finished",
                     "notice",
                     "archived",
+                    "deletedBy",
                 )
             }
             | summary(r)

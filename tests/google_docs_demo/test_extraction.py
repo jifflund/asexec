@@ -84,6 +84,18 @@ def test_flexible_source_coverage():
     assert "C11" not in str(policy.review_candidates("Survey in Room C11.", response))
     reasons = policy.review_candidates("Survey\nC11. Inspections required.", response)
     assert "C11" in str(reasons)
+    # A tutorial the notes skip by line number needs no second warning.
+    for note in ("Skipped the tutorial (L2).", "Skipped L1 to L2, a tutorial.", "Skipped L1-L2."):
+        assert "unmatched" not in str(
+            policy.review_candidates(
+                "Survey\nC11. Inspections required.", dict(response, issues=[note])
+            )
+        )
+    assert "unmatched" in str(
+        policy.review_candidates(
+            "Survey\nC11. Inspections required.", dict(response, issues=["Skipped L1."])
+        )
+    )
     response["promises"] *= 2
     with pytest.raises(ValueError, match="Duplicate"):
         policy.review_candidates("Survey", response)

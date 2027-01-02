@@ -22,8 +22,11 @@ commitment: Only what the signers must do.
 - Leave out the proof, the reason and the general deadline. They have their own fields.
 
 evidence: The record to show and what it must contain, in one short phrase of everyday words.
-Use the record the plan asks for, not its formal wording. Use "Signed result" only when the plan asks for no record at all. Keep
-"By approval" for an Approval.
+Use the record the plan asks for, not its formal wording. Then read it as someone who sees only
+that record. If the promise could be broken and the record would still look right, name what it
+must show, such as the result, the comparison, the decision or who accepted. Take that from this
+promise. Never ask for another record, or for a detail the plan does not need. Use "Signed result"
+only when the plan asks for no record at all. Keep "By approval" for an Approval.
 
 when: The deadline in one short line. Give a first time and any repeat. For After run, say when
 to act and when the record is due. If the plan asks for no record, say only when to act. Call the same moment by the same name in every promise.

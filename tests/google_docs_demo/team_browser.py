@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -302,7 +303,7 @@ async def check(root, command, url, account):
         await page.wait_for_selector("#workspaceChanged")
         assert await page.input_value("#text") == "Unsaved local draft"
         await page.click("#save")
-        await page.locator("#error", has_text="changed register").wait_for()
+        await page.locator("#error", has_text="changed P2 while you had it open").wait_for()
         await page.click("#close")
         await live_row.filter(has_text=row["text"]).wait_for()
         assert (await call("get_promise", run=rid, promise="P2"))["promise"]["text"] == row["text"]
@@ -399,12 +400,28 @@ async def check(root, command, url, account):
         corrected = await call("get_experiment", run=rid)
         assert not corrected["post"] and not corrected["rows"][1]["note"]
         state["revision"] = corrected["revision"]
+        # A broken promise shows at once, with who said so and when.
+        await act(
+            "submit_evidence",
+            "result",
+            id="P2",
+            note="The shutdown was not recorded.",
+            outcome="violated",
+        )
+        await page.locator(".status", has_text="Did not pass: P2").wait_for()
+        row = page.locator('tr[data-id="P2"]')
+        assert "Violated" in await row.inner_text()
+        record = (await call("get_experiment", run=rid))["rows"][1]["record"]
+        added = row.locator("td").nth(5).locator(".receipt")
+        assert await added.locator("time").get_attribute("datetime") == record["at"]
+        assert record["actor"] in await added.inner_text()
         await act(
             "submit_evidence",
             "result",
             id="P2",
             note="The new shutdown log shows 15:06 UTC.",
             outcome="fulfilled",
+            reason="Found the log",
         )
         await act(
             "submit_evidence",
@@ -435,6 +452,7 @@ async def check(root, command, url, account):
         listed = page.locator(f'tr[data-id="{rid}"]')
         assert await listed.count() == 0
         await page.select_option("#scope", "deleted")
+        assert re.search(r"Deleted by .+ · \d+ \w+ \d{4}, \d\d:\d\d UTC", await listed.inner_text())
         await listed.click()
         await page.click("#nextTask")
         await page.fill("#reason", "Continue review")

@@ -7,7 +7,7 @@ import pytest
 
 from asexec import keys
 from examples.dashboard import board, sign
-from examples.google_docs_demo import policy, reviews
+from examples.google_docs_demo import policy
 
 LINK = "https://docs.google.com/document/d/test-document-1234567890/edit?tab=t.0"
 
@@ -52,8 +52,8 @@ def model_response(prompt, job, schema):
         # The reader must judge the wording alone.
         assert set(job) == {"promises"} and not any("clauses" in p for p in job["promises"])
         return schema(questions=["Which alarm?"])
-    if schema is reviews.EvidenceReview:
-        return reviews.EvidenceReview(missing=[])
+    if schema is board.EvidenceGaps:
+        return schema(missing=[])
     assert job["newcomer_questions"] == ["Which alarm?"]
     return board.DashboardRevision(
         unchanged=True,
@@ -301,6 +301,120 @@ def test_signed_deletion_and_history(case):
     assert t.r["rows"][-1]["signers"][0]["status"] == "pending"
 
 
+def test_edits_and_deletions_name_who_and_what(case):
+    """The record of old wording says who changed it, when, and what replaced it."""
+    t = case
+    t.approve()
+    p = t.r["rows"][1]
+    same = dict(id="P2", text=p["text"], phase=p["phase"], need=p["need"])
+    t.do("edit", **same, names=f"{t.person}, Fake CEO", reason="Two people check.")
+    t.do("edit", **same, names=f"{t.person}, Fake CEO", title="Check the bell", reason="Clearer.")
+    t.do("delete", id="P2", role=t.person, reason="Not in the plan.")
+    t.do("decide", decisions=[t.decision("P2", "delete")])
+    signer, title, gone = t.r["history"]
+    assert {h["actor"] for h in t.r["history"]} == {t.actor}
+    assert (signer["owners"], signer["after"]["names"]) == (t.person, [t.person, "Fake CEO"])
+    assert (title["original"]["summary"], title["after"]["summary"]) == (
+        "Check the alarm",
+        "Check the bell",
+    )
+    assert gone["new"] is None and gone["requestedBy"] == t.actor
+    # Registers saved before this kept the name only in the events.
+    with t.app.transaction() as state:
+        for h in state["runs"][0]["history"]:
+            del h["actor"]
+    assert [h["actor"] for h in t.r["history"]] == [t.actor] * 3
+
+
+def test_an_edit_keeps_what_it_leaves_out(case):
+    """An agent that changes one field must not wipe the title, proof, source or signers."""
+    t = case
+    t.approve()
+    before = deepcopy(t.r["rows"][1])
+
+    def fields():
+        p = t.r["rows"][1]
+        return {k: p[k] for k in ("summary", "text", "phase", "need", "clauses")} | dict(
+            names=[s["name"] for s in p["signers"]]
+        )
+
+    was = fields()
+    assert was["summary"] and was["clauses"] and was["need"] == before["need"]
+    for change, key, value in (
+        (dict(text="Check the alarm twice."), "text", "Check the alarm twice."),
+        (dict(need="Two alarm logs"), "need", "Two alarm logs"),
+        (dict(names="Fake CEO"), "names", ["Fake CEO"]),
+        (dict(clauses="C3"), "clauses", ["C3"]),
+        (dict(title="Check the bell"), "summary", "Check the bell"),
+        (dict(phase="post"), "phase", "post"),
+        (dict(title=""), "summary", None),
+    ):
+        t.do("edit", id="P2", reason="Fix", **change)
+        was[key] = value
+        p = t.r["rows"][1]
+        now = {k: p.get(k) for k in ("summary", "text", "phase", "need", "clauses")} | dict(
+            names=[s["name"] for s in p["signers"]]
+        )
+        assert now == was
+    # An approval has no proof, so turning it into a task needs one.
+    with pytest.raises(ValueError, match="required fields"):
+        t.do("edit", id="P1", reason="Fix", phase="before")
+
+
+def test_people_can_work_at_the_same_time(case):
+    """A window left open stays usable. Only a change to the same promise stops the save."""
+    t = case
+    t.doc = t.doc.replace("Morgan Tester", "Fake CEO")
+    t.rid = t.app.execute(dict(kind="addPlan", title="Review", url=LINK), t.actor)
+    seen = t.r["revision"]
+
+    def act(name, kind, **data):
+        action = dict(kind=kind, run=t.rid, revision=seen, operator=name, **data)
+        t.app.execute(action, t.actor)
+
+    def choice(pid, kind="promise"):
+        p = next(p for p in opened["rows"] if p["id"] == pid)
+        return dict(id=pid, kind=kind, decision="approve", payload=p["signers"][0]["packets"][kind])
+
+    # Everyone opened the same revision. One signs, one edits, one comments, one adds.
+    opened = t.r
+    act("Fake CEO", "decide", fakeChoice=choice("P2"))
+    act("Fake CTO", "edit", id="P3", reason="Clearer.", text="Report every anomaly.")
+    act("Fake CTO", "comment", id="P1", note="Looks right.")
+    act("Fake CTO", "add", text="Call the site.", phase="approval", names="Fake CTO")
+    # The edit gave the register a new version, yet P1 still says what this person read.
+    act("Fake CEO", "decide", fakeChoice=choice("P1"))
+    assert [p["signers"][0]["status"] for p in t.r["rows"]] == [
+        "approved",
+        "approved",
+        "pending",
+        "pending",
+    ]
+    for kind, data in (
+        ("edit", dict(id="P3", reason="Mine.", text="Report it.")),
+        ("delete", dict(id="P3", reason="Mine.", role="Fake CEO")),
+        ("decide", dict(fakeChoice=choice("P3"))),
+    ):
+        with pytest.raises(ValueError, match="Fake CTO changed P3 while you had it open"):
+            act("Fake CEO", kind, **data)
+    # Evidence typed for two promises: the note names the one somebody else filled in.
+    seen = t.r["revision"]
+    t.do("edit", id="P3", reason="Before the run.", phase="before", need="Report")
+    opened, seen = t.r, t.r["revision"]
+    act("Fake CEO", "decide", fakeChoice=choice("P3"))
+    entry = dict(outcome="fulfilled", note="Alarm log 7 shows the alarm rang at 09:00.")
+    report = dict(phase="before", accept=True, entriesOnly=True)
+    act("Fake CEO", "report", entries=[dict(entry, id="P2")], **report)
+    with pytest.raises(ValueError, match="Fake CEO changed P2 while"):
+        act("Fake CEO", "report", entries=[dict(entry, id=i) for i in ("P2", "P3")], **report)
+    assert not t.r["rows"][2]["note"]
+    act("Fake CEO", "report", entries=[dict(entry, id="P3")], **report)
+    assert t.r["rows"][1]["note"] and t.r["rows"][2]["note"]
+    # Recording the run locks everything, so it must not pass over a change nobody saw.
+    with pytest.raises(ValueError, match="changed P2|changed P3"):
+        act("Fake CEO", "beginPost", reference="Run", finished=board.timestamp())
+
+
 def test_verification_and_locking(case):
     t = case
     t.approve()
@@ -312,8 +426,8 @@ def test_verification_and_locking(case):
     t.app.execute(a, "QA", job="one")
     t.app.execute(a, "QA", job="one")
     assert len([e for e in t.r["events"] if e["kind"] == "comment"]) == 1
-    with pytest.raises(ValueError):
-        t.app.execute(a, "QA")
+    with pytest.raises(ValueError, match="Read the experiment again"):
+        t.app.execute(dict(a, revision=99), "QA")
     with pytest.raises(ValueError):
         t.do(
             "upload", name=t.person, title="QA", file=dict(t.pub, private_key="secret"), revision=1
@@ -704,7 +818,8 @@ def test_individual_fake_assignment_is_bound_to_operator_and_packet(case):
         with pytest.raises(ValueError):
             t.do("decide", fakeChoice=choice, operator=name)
     with pytest.raises(ValueError):
-        t.do("decide", fakeChoice=dict(choice, payload=payload + " "), operator=t.person)
+        other = payload.replace("approve the plan", "reject the plan")
+        t.do("decide", fakeChoice=dict(choice, payload=other), operator=t.person)
     action = dict(
         kind="decide",
         run=t.rid,
@@ -1009,12 +1124,14 @@ def test_failed_evidence_review_saves_nothing(case, monkeypatch):
     before = t.r
 
     def model(prompt, job, schema):
-        if schema is reviews.EvidenceReview:
-            return reviews.EvidenceReview(missing=["P2"])
+        if schema is board.EvidenceGaps:
+            return schema.model_validate(dict(missing=[dict(id="P2", add="Say what you saw.")]))
         return model_response(prompt, job, schema)
 
     monkeypatch.setattr(policy, "ask", model)
-    with pytest.raises(policy.RuleError, match="Clarify the evidence for P2"):
+    with pytest.raises(
+        policy.RuleError, match="Not saved yet. Please add:\nP2 · Say what you saw."
+    ):
         t.do("result", id="P2", note="Looked at something else", outcome="fulfilled")
     assert t.r == before
 

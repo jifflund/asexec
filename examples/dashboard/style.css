@@ -706,6 +706,7 @@ section p {
   line-height: 1.5;
   border-radius: 8px;
   margin: 12px 0;
+  white-space: pre-line;
 }
 .timeline {
   padding-left: 18px;
@@ -918,6 +919,9 @@ main:not(.list) {
   .scroll .tag {
     line-height: 14px;
   }
+}
+.lines {
+  white-space: pre-line;
 }
 .removed {
   display: grid;
@@ -2105,8 +2109,10 @@ u.hot {
   height: auto;
   padding: 11px 14px;
   text-align: left;
+  white-space: normal;
 }
 .switch-people span {
+  text-align: right;
   color: var(--muted);
 }
 /* The whole panel is the blue button, so the second action sits above it. */

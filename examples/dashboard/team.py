@@ -31,7 +31,7 @@ from .__main__ import page
 from .access import Access, https, issue
 from .actions import SCHEMAS
 from .background import ANSWER_SECONDS, SLOW, DocWatcher, Jobs
-from .board import Board, doc_id, lookup
+from .board import Board, doc_id, lookup, same_request
 from .screens import Screen, screen, signing_packet
 from .sign import sign
 
@@ -205,7 +205,12 @@ class Gateway:
             path = self.local_key(person, people)
             require(path, "Your key is not on this computer.")
             require(choice.get("decision") in ("approve", "decline"), "Choose approve or decline.")
-            self.signed[key] = sign(choice["payload"], path, choice["decision"])
+            # Sign the live request if it still says what this person read.
+            payload = choice["payload"]
+            live = self.board.waiting(action, choice, person.name)
+            if live and same_request(live, payload):
+                payload = live
+            self.signed[key] = sign(payload, path, choice["decision"])
             if len(self.signed) > 200:
                 self.signed.popitem(last=False)
         return dict(action, decisions=[self.signed[key]])
@@ -330,6 +335,7 @@ class Gateway:
                                     "finished",
                                     "sourceChanged",
                                     "archived",
+                                    "deletedBy",
                                 )
                             }
                             for r in view["runs"]
@@ -826,9 +832,9 @@ TOOLS = {
     "edit_promise": (
         ("edit", "revise"),
         (
-            "Supply id, text, phase, names separated by commas, need, clauses and "
-            "reason. Clears and requests again the signatures of this promise only. Use "
-            "revise for a legacy import."
+            "Supply id, reason and only what changes: title, text, phase, names separated by "
+            "commas, need or clauses. The rest stays as it is. Clears and requests "
+            "again the signatures of this promise only. Use revise for a legacy import."
         ),
     ),
     "delete_promise": (

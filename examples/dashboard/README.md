@@ -243,7 +243,7 @@ and evidence must be collected again. A corrected evidence entry invalidates
 that row's evidence signatures. A comment changes no approvals.
 
 Use **Experiment history** to filter events or export the complete experiment JSON.
-**Edited & deleted** shows prior text and reasons. The record contains signer
+**Edited & deleted** shows each change, its reason, who made it and when. The record contains signer
 decisions, requests and timestamps. The workspace owner can change local files.
 Use access controls, backups and a separate append-only archive for independent
 audit retention. On the team gateway, promises follow a changed Google Doc
