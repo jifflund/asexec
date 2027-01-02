@@ -12,6 +12,9 @@ from urllib.parse import urlsplit
 
 import jwt
 
+from examples.google_docs_demo import records
+
+from . import storage
 from .board import plain
 
 
@@ -52,6 +55,13 @@ def https(url, *, local=False):
 class Access:
     def __init__(self, root, origin=None, issuer=None, public_key=None):
         self.path = Path(root) / "access.sqlite"
+        self.register = Path(root) / "register.sqlite"
+        config = Path(root) / "storage.json"
+        self._postgres = None
+        if config.exists() and records.load_json(config)["provider"] == "postgres":
+            from .pg import database_url
+
+            self._postgres = database_url()
         self.issuer = issuer
         self.resource = origin + "/mcp" if origin else None
         if bool(issuer) != bool(public_key):
@@ -65,31 +75,66 @@ class Access:
             if not isinstance(self.key, RSAPublicKey) or self.key.key_size < 2048:
                 raise ValueError("Use an RSA verification key of at least 2048 bits.")
         with self.db() as db:
-            db.executescript("""
+            if self._postgres:
+                from .pg import require_active
+
+                require_active(db)
+            seq = "BIGINT GENERATED ALWAYS AS IDENTITY" if self._postgres else "INTEGER"
+            db.executescript(f"""
               CREATE TABLE IF NOT EXISTS member(
                 account TEXT PRIMARY KEY, name TEXT NOT NULL, credential TEXT UNIQUE,
-                issuer TEXT, subject TEXT, client TEXT, expires INTEGER NOT NULL, revoked INTEGER,
+                issuer TEXT, subject TEXT, client TEXT, expires BIGINT NOT NULL, revoked BIGINT,
+                agent INTEGER, device_account TEXT REFERENCES member(account),
                 CHECK ((credential IS NULL) != (subject IS NULL)));
               CREATE UNIQUE INDEX IF NOT EXISTS oauth_account ON member(issuer,subject,client)
                 WHERE revoked IS NULL;
               CREATE TABLE IF NOT EXISTS session(
-                credential TEXT PRIMARY KEY, account TEXT NOT NULL, expires INTEGER NOT NULL);
+                credential TEXT PRIMARY KEY, account TEXT NOT NULL, expires BIGINT NOT NULL);
               CREATE TABLE IF NOT EXISTS switched(
                 credential TEXT PRIMARY KEY, home TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS journal(
-                seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, account TEXT, action TEXT NOT NULL);
+                seq {seq} PRIMARY KEY, at BIGINT NOT NULL, account TEXT, action TEXT NOT NULL);
             """)
-            if "agent" not in [row[1] for row in db.execute("PRAGMA table_info(member)")]:
+            columns = {c[0] for c in db.execute("SELECT * FROM member LIMIT 0").description}
+            if "agent" not in columns:
                 db.execute("ALTER TABLE member ADD COLUMN agent INTEGER")
+            if "device_account" not in columns:
+                db.execute(
+                    "ALTER TABLE member ADD COLUMN device_account TEXT REFERENCES member(account)"
+                )
 
     @contextmanager
     def db(self):
+        if self._postgres:
+            from .pg import connect
+
+            with connect(self._postgres) as db:
+                yield db
+            return
+        active = storage.active_connection(self.register)
+        if active is not None:
+            yield active
+            return
         conn = sqlite3.connect(self.path, timeout=10)
         try:
             with conn:
                 yield conn
         finally:
             conn.close()
+
+    @contextmanager
+    def atomic(self):
+        """Serialize first claim and invite redemption. All writes commit together."""
+        with self.db() as db:
+            if self._postgres:
+                db.execute("LOCK TABLE member IN SHARE ROW EXCLUSIVE MODE")
+            else:
+                if not self.register.is_file():
+                    raise ValueError("Enrollment needs a local SQL register.")
+                db.execute("ATTACH DATABASE ? AS register", (str(self.register),))
+                db.execute("BEGIN IMMEDIATE")
+            with storage.enrollment(self._postgres or self.register, db):
+                yield db
 
     def grant(self, name, *, days=30, issuer=None, subject=None, client=None, agent=False):
         name = plain(name)
@@ -258,7 +303,10 @@ class Access:
             account = row[0] if row else self.grant(name)[0]
         with self.db() as db:
             key = fingerprint(session)
-            db.execute("INSERT OR IGNORE INTO switched VALUES(?,?)", (key, home.account))
+            db.execute(
+                "INSERT INTO switched VALUES(?,?) ON CONFLICT(credential) DO NOTHING",
+                (key, home.account),
+            )
             db.execute("UPDATE session SET account=? WHERE credential=?", (account, key))
             db.execute(
                 "INSERT INTO journal(at,account,action) VALUES(?,?,?)",
@@ -284,14 +332,16 @@ class Access:
 
     def list(self, events=False):
         with self.db() as db:
-            db.row_factory = sqlite3.Row
             query = (
                 "SELECT seq,at,journal.account,name,action "
                 "FROM journal LEFT JOIN member USING(account) ORDER BY seq"
                 if events
-                else "SELECT account,name,expires,revoked FROM member ORDER BY rowid"
+                else "SELECT account,name,expires,revoked FROM member ORDER BY "
+                "(SELECT MIN(seq) FROM journal WHERE journal.account=member.account), account"
             )
-            return [dict(row) for row in db.execute(query)]
+            rows = db.execute(query)
+            columns = [item[0] for item in rows.description]
+            return [dict(zip(columns, row, strict=True)) for row in rows]
 
 
 def issue(access, name, path, **options):

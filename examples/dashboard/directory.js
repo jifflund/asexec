@@ -44,6 +44,8 @@ const samplePeople = [
   },
 ];
 
+/* END SAMPLE DIRECTORY */
+
 // Shared by the browser, local journal and private Site.
 async function publicFile(hex) {
   if (typeof hex !== "string" || !/^[a-f0-9]{64}$/i.test(hex))

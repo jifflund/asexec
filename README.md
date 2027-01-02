@@ -1,5 +1,8 @@
 # asexec - AsExecuted
 
+**[Start with one person or invite a private team using Docker Compose](docker/README.md).**
+This setup starts empty. The owner and each invited member sign on their own devices.
+
 **Pre-registered attestations for AI executions: tamper-evident, non-repudiable, and
 independently verifiable.**
 

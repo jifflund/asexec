@@ -1,5 +1,10 @@
 # Experiment dashboard
 
+**[Start with one person or invite a private team using Docker Compose](../../docker/README.md).**
+This setup starts empty. The owner and each invited member sign on their own devices.
+The non-Docker instructions below describe the separate legacy gateway and practice exercises.
+Their shared administration and sample identities do not apply to Docker.
+
 **Setting up a team?** Start with the [authenticated team quickstart](TEAM.md).
 One gateway connects the dashboard, Codex, Claude Code and other MCP clients
 to the same register. Each participant has an individual credential. Use

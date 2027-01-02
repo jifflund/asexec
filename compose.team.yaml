@@ -1,0 +1,16 @@
+services:
+  init:
+    environment:
+      ASEXEC_BIND: ${ASEXEC_BIND:?Set the private host IPv4 address}
+  app:
+    ports: !override ["${ASEXEC_BIND:?}:${ASEXEC_PORT:-8787}:8787"]
+    environment:
+      ASEXEC_ORIGIN: https://${ASEXEC_HOST:?Set the LAN hostname}:${ASEXEC_PORT:-8787}
+      ASEXEC_SMTP_HOST: ${ASEXEC_SMTP_HOST:?Set an internal SMTP relay}
+      ASEXEC_SMTP_PORT: ${ASEXEC_SMTP_PORT:-587}
+      ASEXEC_SMTP_FROM: ${ASEXEC_SMTP_FROM:?Set a sender address}
+      ASEXEC_SMTP_TLS: ${ASEXEC_SMTP_TLS:-starttls}
+      ASEXEC_SMTP_USER: ${ASEXEC_SMTP_USER:-}
+      ASEXEC_SMTP_PASSWORD_FILE: /run/tls/smtp-password
+    volumes:
+      - ${ASEXEC_TLS_DIR:?Set the private certificate directory}:/run/tls:ro

@@ -42,12 +42,12 @@ function showPeople(users) {
   main.className = "list directory";
   main.innerHTML = `
     <h1>People &amp; keys (${people.length})</h1>
-    <p class="sub">${keysHere ? "Signing keys are made and kept on this computer. You never choose a file." : "Public keys for the experiment team. Uploading a key does not grant signing authority."}</p>
+    <p class="sub">${enrollment ? "Each member signs on their own device. Back up your private key under Connect agent." : keysHere ? "Signing keys are made and kept on this computer. You never choose a file." : "Public keys for the experiment team. Uploading a key does not grant signing authority."}</p>
     <div class="box">
       <div class="tools"><h2>Directory</h2><div class="actions">${search}
-        ${managed ? button("keyHistory", "People history") + (keysHere ? "" : button("newPair", "Generate key pair")) : ""}
-        ${managed && administrator ? button("enroll", "Add person", keysHere ? "primary" : "") : ""}
-        ${preview || keysHere ? "" : button("uploadKey", mine ? "Replace my key" : "Upload my public key", "primary")}
+        ${managed ? button("keyHistory", "People history") + (enrollment ? button("agent", "Connect agent") : keysHere ? "" : button("newPair", "Generate key pair")) : ""}
+        ${isOwner && teamEnabled ? button("invite", "Invite", "primary") : managed && administrator ? button("enroll", "Add person", keysHere ? "primary" : "") : ""}
+        ${preview || keysHere || enrollment ? "" : button("uploadKey", mine ? "Replace my key" : "Upload my public key", "primary")}
       </div></div>
       <div class="key-table"><table class="sortable">
         <colgroup><col style="width:21%"><col style="width:22%"><col><col style="width:110px"><col style="width:32px"></colgroup>
@@ -55,7 +55,7 @@ function showPeople(users) {
         <tbody id="body"></tbody>
       </table></div>
     </div>
-    <div class="caption">Select a person to view the key ID, download their .pub file or review previous keys. Fake profiles use fictional public keys.</div>`;
+    <div class="caption">Select a person to view the key ID, download their .pub file or review previous keys.${enrollment ? "" : " Fake profiles use fictional public keys."}</div>`;
   $("search").placeholder = "Find a person, title or key";
   const update = bindTable(
     (q) =>
@@ -77,6 +77,8 @@ function showPeople(users) {
     if ($("newPair")) $("newPair").onclick = generatePair;
     $("keyHistory").onclick = directoryHistory;
   }
+  if ($("invite")) $("invite").onclick = inviteMember;
+  if ($("agent")) $("agent").onclick = connectAgent;
   if ($("enroll"))
     $("enroll").onclick = () => (keysHere ? addPerson() : uploadPublicKey(null, true));
   if ($("uploadKey")) $("uploadKey").onclick = () => uploadPublicKey(mine);
@@ -87,13 +89,15 @@ async function personProfile(p) {
   const file = await publicFile(p.public_key);
   const canApprove = managed && administrator && !p.demo && p.status === "Pending";
   // Without Admin you may only change your own name, title and key.
-  const mayRemove = managed && (!teamGateway || administrator);
+  const mayRemove = enrollment
+    ? isOwner && operator !== p.name
+    : managed && (!teamGateway || administrator);
   const mayChange = mayRemove || (managed && p.name === operator && p.status !== "Revoked");
   panel(
     "Person details",
     `<section><h2>${escape(p.name)}</h2><p>${escape(p.title)}</p>
       ${p.demo ? pill("neutral", p.status === "Revoked" ? "Fake person · revoked" : "Fake person") : sub((p.status || "Uploaded") + " · " + stamp(p.at))}
-     ${mayChange ? '<div class="keyactions">' + button("editPerson", "Edit person") + (keysHere && p.demo ? "" : button("replaceKey", "Replace key")) + (mayRemove && p.status !== "Revoked" ? button("removeKey", "Revoke key", "danger") : "") + (mayRemove ? button("deletePerson", "Delete person", "danger") : "") + "</div>" : managed ? sub("Turn on Admin to change other people.") : ""}
+     ${enrollment ? (isOwner ? button("editPerson", "Edit title") : "") + (mayRemove ? button("deletePerson", "Remove member", "danger") : "") : mayChange ? '<div class="keyactions">' + button("editPerson", "Edit person") + (keysHere && p.demo ? "" : button("replaceKey", "Replace key")) + (mayRemove && p.status !== "Revoked" ? button("removeKey", "Revoke key", "danger") : "") + (mayRemove ? button("deletePerson", "Delete person", "danger") : "") + "</div>" : managed ? sub("Turn on Admin to change other people.") : ""}
      </section>
      <section><h3>Ed25519 public key</h3><code>${p.public_key}</code>
        <h3>Key ID</h3><code>${file.keyid}</code>${p.reviews?.length ? jsonBlock("Key approval history", p.reviews) : ""}<span id="copyStatus" role="status"></span>
@@ -105,7 +109,7 @@ async function personProfile(p) {
              .map(
                (old, i) =>
                  `<p>${escape(old.name)} · ${escape(old.title)}</p><small>${old.status === "Revoked" ? "Revoked · " : ""}${stamp(old.at)}</small><code>${old.public_key}</code>` +
-                 (mayRemove && old.keyid && old.status !== "Revoked"
+                 (!enrollment && mayRemove && old.keyid && old.status !== "Revoked"
                    ? `<button data-old="${i}">Revoke old key</button>`
                    : ""),
              )
@@ -387,9 +391,13 @@ async function manageProfile(p, kind, old) {
   const edit = kind === "editPerson",
     key = old || p;
   const title = edit
-    ? "Edit person"
+    ? enrollment
+      ? "Edit title"
+      : "Edit person"
     : kind === "deletePerson"
-      ? "Delete person"
+      ? enrollment
+        ? "Remove member"
+        : "Delete person"
       : old
         ? "Revoke old key"
         : "Revoke key";
@@ -403,10 +411,13 @@ async function manageProfile(p, kind, old) {
     )
     .map((r) => r.title);
   const note = edit
-    ? "A new title keeps every signature. A new name is also used in open experiments, and everyone on those promises signs them again. Recorded runs keep the old name." +
-      (keysHere || p.demo ? "" : " The key then needs approval again.")
+    ? enrollment
+      ? "A title change keeps the member’s key and signatures."
+      : "A new title keeps every signature. A new name is also used in open experiments, and everyone on those promises signs them again. Recorded runs keep the old name." +
+        (keysHere || p.demo ? "" : " The key then needs approval again.")
     : kind === "deletePerson"
-      ? "Remove this person and their key? In open experiments their signatures stop counting and their promises need another signer. Recorded runs keep their signatures. History keeps everything. If someone else may have their key, use Revoke key first."
+      ? "Remove this person and their key? In open experiments their signatures stop counting and their promises need another signer. Recorded runs keep their signatures. History keeps everything." +
+        (enrollment ? "" : " If someone else may have their key, use Revoke key first.")
       : "Use this only if someone else may have the key. Its signatures stop counting everywhere" +
         (finishedWith.length
           ? ", also in these recorded runs, which cannot be signed again: " +
@@ -432,7 +443,8 @@ async function manageProfile(p, kind, old) {
     button("cancel", "Cancel") +
       button("save", edit ? "Save changes" : title, edit ? "primary" : "danger"),
   );
-  if (edit) publicIdentityFields();
+  if (edit && enrollment) $("personName").readOnly = true;
+  else if (edit) publicIdentityFields();
   $("cancel").onclick = () => personProfile(p);
   $("save").onclick = async () => {
     if (busy) return;
@@ -518,6 +530,141 @@ function generatePair() {
         $("error").textContent =
           "Browser key generation unavailable. Run asexec keygen --out my-key locally.";
       }
+    }
+  };
+}
+
+function inviteMember() {
+  if (!isOwner) return;
+  panel(
+    "Invite a team member",
+    "<p>They need access to this private network and a trusted HTTPS connection. They join by accepting the email on their own device.</p>" +
+      input("inviteName", "Name") +
+      input("inviteTitle", "Title") +
+      input("inviteEmail", "Email") +
+      errors() +
+      '<section id="pendingInvites"></section>',
+    button("cancel", "Close") + button("sendInvite", "Send invitation", "primary"),
+  );
+  $("cancel").onclick = () => drawer.close();
+  $("inviteEmail").type = "email";
+  $("inviteEmail").required = true;
+  const pending = $("pendingInvites");
+  let revision = 0;
+  async function refreshInvites() {
+    const current = ++revision;
+    try {
+      const { invitations } = await api(null, "/invitations");
+      if (!pending.isConnected || current !== revision) return;
+      pending.innerHTML = invitations.length ? "<h3>Pending invitations</h3>" : "";
+      for (const invite of invitations) {
+        const row = document.createElement("p");
+        row.textContent =
+          invite.name +
+          " · " +
+          invite.email +
+          " · Expires " +
+          new Date(invite.expires * 1000).toLocaleString() +
+          " ";
+        const cancel = document.createElement("button");
+        cancel.textContent = "Cancel invitation";
+        cancel.onclick = async () => {
+          cancel.disabled = true;
+          try {
+            await api({ id: invite.id }, "/cancel");
+            await refreshInvites();
+          } catch (error) {
+            cancel.disabled = false;
+            if (pending.isConnected) fail(error);
+          }
+        };
+        row.append(cancel);
+        pending.append(row);
+      }
+    } catch (error) {
+      if (pending.isConnected && current === revision) pending.textContent = error.message;
+    }
+  }
+  refreshInvites();
+  let operationId = crypto.randomUUID();
+  const fields = [$("inviteName"), $("inviteTitle"), $("inviteEmail")];
+  for (const field of fields)
+    field.oninput = () => {
+      operationId = crypto.randomUUID();
+    };
+  const send = $("sendInvite");
+  send.onclick = async () => {
+    if (send.disabled) return;
+    const [name, title, email] = fields.map((field) => field.value.trim());
+    if (!name || !title || !fields[2].checkValidity())
+      return fail(Error("Enter a name, title and email address."));
+    for (const control of [...fields, send]) control.disabled = true;
+    $("error").textContent = "";
+    try {
+      const result = await api({ name, title, email, operationId }, "/invite");
+      if (!result.sent) throw Error("Email was not sent. Check the mail server and retry.");
+      if (!send.isConnected) return;
+      for (const field of fields) field.value = "";
+      operationId = crypto.randomUUID();
+      toast("Invitation sent to " + email);
+      await refreshInvites();
+    } catch (error) {
+      if (send.isConnected) fail(error);
+    } finally {
+      for (const control of [...fields, send]) control.disabled = false;
+    }
+  };
+  fields[0].focus();
+}
+
+function connectAgent() {
+  panel(
+    "Connect your agent",
+    "<p>Save the files only on your own device in a protected folder. They are unencrypted. Do not share them, include them in prompts or upload them to the workspace.</p>" +
+      "<h3>Signing key</h3><p>Back up this key before clearing browser data or moving to another address. It signs actions as you. Restore from the sign-in page.</p>" +
+      button("backupKey", "Save private key") +
+      "<h3>MCP token</h3><p>Create a token on this device. This replaces your previous token immediately. Set the token in your agent’s private credential store.</p>" +
+      "<code>" +
+      escape(location.origin + "/mcp") +
+      "</code>" +
+      errors(),
+    button("done", "Close") + button("agentToken", "Replace and save token", "primary"),
+  );
+  $("done").onclick = () => drawer.close();
+  $("backupKey").onclick = async () => {
+    try {
+      if (!teamKey || teamKey.name !== operator)
+        throw Error("Sign in on the device where you created your key.");
+      exportJson("asexec-" + teamKey.id.slice(8, 20), await privateFile(teamKey));
+    } catch (error) {
+      fail(error);
+    }
+  };
+  const save = $("agentToken");
+  save.onclick = async () => {
+    if (save.disabled) return;
+    save.disabled = true;
+    try {
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      const token =
+        "ax_" +
+        btoa(String.fromCharCode(...bytes))
+          .replaceAll("+", "-")
+          .replaceAll("/", "_")
+          .replaceAll("=", "");
+      const fingerprint = hexBytes(
+        await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
+      );
+      await api({ fingerprint }, "/agent");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([token], { type: "text/plain" }));
+      a.download = "asexec-token.txt";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      save.textContent = "Token replaced";
+    } catch (error) {
+      save.disabled = false;
+      if (save.isConnected) fail(error);
     }
   };
 }

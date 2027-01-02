@@ -1,0 +1,67 @@
+services:
+  init:
+    image: python:3.13-slim
+    command: ["python", "/init.py"]
+    network_mode: none
+    volumes:
+      - ./docker/init.py:/init.py:ro
+      - pg-secrets:/admin
+      - app-secrets:/app
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: asexec
+      POSTGRES_PASSWORD_FILE: /run/admin/postgres
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - pg-secrets:/run/admin:ro
+      - pg-data:/var/lib/postgresql/data
+      - ./docker/init-db.sh:/docker-entrypoint-initdb.d/10-asexec.sh:ro
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "asexec"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    build:
+      context: .
+      target: offline
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports: ["127.0.0.1:${ASEXEC_PORT:-8787}:8787"]
+    networks: [default, database]
+    environment:
+      ASEXEC_DATABASE_URL_FILE: /run/asexec/url
+      ASEXEC_ENROLLMENT: "1"
+      ASEXEC_ORIGIN: http://127.0.0.1:${ASEXEC_PORT:-8787}
+    volumes:
+      - app-secrets:/run/asexec:ro
+      - workspace:/home/asexec
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "python", "-m", "examples.dashboard.container", "health"]
+      interval: 10s
+      start_period: 10s
+      start_interval: 2s
+      timeout: 6s
+      retries: 8
+volumes:
+  pg-secrets:
+  app-secrets:
+  pg-data:
+  workspace:
+networks:
+  database:
+    internal: true

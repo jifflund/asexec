@@ -6,7 +6,8 @@ due and why it matters. That is the goal. Every rule below serves it. These rule
 earlier wording or title rule. The rules on which duties to extract, who signs and what to merge
 still apply in full.
 
-Fill five fields. Put each fact in one field only.
+Use the five wording fields below alongside the required ID, sources, actors and stage.
+Put each fact in its own field. Repeat a trigger when needed to make the proof unambiguous.
 
 title: The main action in 3 to 7 everyday words, starting with a verb. At most 44 characters.
 Someone reading only the list of titles must be able to tell every promise apart.
@@ -16,8 +17,8 @@ commitment: Only what the signers must do.
 - Aim for 12 words a line. Never pass 20, except to finish a list of required items.
 - The first line names who acts by role. Later lines start with a verb, or with "If" and the
   trigger. If several people sign, say "both", "each" or "one of them" wherever a reader could
-  wonder who does it. If the plan does not say who, start with the action and flag the missing
-  name in issues. Never write about the plan or its gaps in a promise.
+  wonder who does it. If the plan gives no role, start with the action and flag the uncertainty
+  in issues. Never write about the plan or its gaps in a promise.
 - Put required items in one line, as a plain list.
 - Leave out the proof, the reason and the general deadline. They have their own fields.
 

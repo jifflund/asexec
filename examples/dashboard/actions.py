@@ -257,3 +257,26 @@ SCHEMAS = {
     "record_run": Run,
     "manage_people": Person,
 }
+
+
+class MemberChange(Action):
+    kind: Literal["editPerson", "deletePerson"]
+    keyid: str
+    revision: int
+    status: Literal["Approved"]
+    name: str | None = None
+    title: str | None = None
+
+
+class PersonalDecision(Change):
+    kind: Literal["decide"]
+    reason: str | None = Field(default=None, description="When declining, say why.")
+    decisions: list[Receipt]
+
+
+ENROLLED_SCHEMAS = {
+    **SCHEMAS,
+    "manage_experiment": Rename | UpdateSource | UpdateSavedPlan | UpdatePlan | Archive,
+    "submit_signature": PersonalDecision,
+    "manage_people": MemberChange,
+}

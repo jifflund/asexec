@@ -1,0 +1,9 @@
+services:
+  app:
+    build:
+      target: codex
+    environment:
+      ASEXEC_REVIEWER: codex
+      ASEXEC_ALLOWLIST: /run/docs
+    volumes:
+      - ${ASEXEC_DOCS:?Set the path to the private Doc allowlist}:/run/docs:ro

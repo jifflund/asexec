@@ -1,0 +1,16 @@
+**
+!pyproject.toml
+!uv.lock
+!LICENSE
+!README.md
+!src/asexec/**/*.py
+!src/asexec/py.typed
+!examples/dashboard/*.py
+!examples/dashboard/*.html
+!examples/dashboard/*.css
+!examples/dashboard/*.md
+!examples/dashboard/*.js
+!examples/google_docs_demo/*.py
+!examples/google_docs_demo/*.md
+!examples/google_docs_demo/plan.txt
+!docker/*.py

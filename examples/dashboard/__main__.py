@@ -21,6 +21,26 @@ from .screens import audit
 HERE = Path(__file__).parent
 
 
+def directory(*, team=False):
+    source = (HERE / "directory.js").read_text()
+    if team:
+        # Team directories come exclusively from authenticated board data.
+        _, shared = source.split("/* END SAMPLE DIRECTORY */", 1)
+        return "const samplePeople = [];" + shared
+    return source
+
+
+def join_page():
+    return (
+        (HERE / "join.html")
+        .read_text()
+        .replace("/* STYLE */", (HERE / "style.css").read_text())
+        .replace("/* DIRECTORY */", directory(team=True))
+        .replace("/* LOCAL_KEYS */", (HERE / "local_keys.js").read_text())
+        .replace("/* JOIN */", (HERE / "join.js").read_text())
+    ).encode()
+
+
 def page(preview=None, *, hosted=False, managed=False, team=False):
     html = (HERE / "index.html").read_text()
     data = json.dumps(preview).replace("<", r"\u003c")
@@ -29,7 +49,8 @@ def page(preview=None, *, hosted=False, managed=False, team=False):
         .replace("/* HOSTED */", json.dumps(hosted))
         .replace("/* TEAM */", json.dumps(team))
         .replace("/* ACTIONS */", (HERE / "actions.js").read_text())
-        .replace("/* DIRECTORY */", (HERE / "directory.js").read_text())
+        .replace("/* DIRECTORY */", directory(team=team))
+        .replace("/* LOCAL_KEYS */", (HERE / "local_keys.js").read_text())
         .replace("/* PEOPLE */", (HERE / "people.js").read_text())
         .replace("/* MANAGED */", json.dumps(managed or hosted))
         .replace("/* WORKFLOW */", (HERE / "workflow.js").read_text())

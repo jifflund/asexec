@@ -49,7 +49,7 @@ class Jobs:
         with access.db() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS import(id TEXT PRIMARY KEY, owner TEXT, channel TEXT,"
-                " via TEXT, action TEXT, began REAL, error TEXT)"
+                " via TEXT, action TEXT, began DOUBLE PRECISION, error TEXT)"
             )
             db.execute("DELETE FROM import WHERE began<?", (time.time() - KEEP_SECONDS,))
             rows = db.execute("SELECT id,owner,channel,via,action,began,error FROM import")
@@ -69,7 +69,9 @@ class Jobs:
             if job:
                 plan = json.dumps(job["action"])
                 db.execute(
-                    "INSERT OR REPLACE INTO import VALUES(?,?,?,?,?,?,NULL)",
+                    "INSERT INTO import VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(id) DO UPDATE "
+                    "SET owner=excluded.owner,channel=excluded.channel,via=excluded.via,"
+                    "action=excluded.action,began=excluded.began,error=NULL",
                     (key, job["owner"], job["channel"], job["via"], plan, job["began"]),
                 )
             elif error:

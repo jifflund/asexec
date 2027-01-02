@@ -2,6 +2,15 @@
 
 ## Set up AsExec
 
+Use [Docker Compose](docker/README.md) for a new individual or team installation.
+Start empty and keep private setup links, keys and agent tokens out of chat.
+Use the current harness only when explicitly selected. Never assign a default.
+For live imports use only the enrolled roster. Invite people through the owner
+UI or MCP. Never create sample identities for this deployment. For testing,
+follow [FULL_TEST.md](tests/google_docs_demo/team_sync/FULL_TEST.md) in order.
+
+## Legacy practice only when explicitly requested
+
 Follow [SETUP.md](SETUP.md). Use only the section for the client you are running in.
 Do not ask for an API key or mix the two sections.
 

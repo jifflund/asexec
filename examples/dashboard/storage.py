@@ -1,4 +1,4 @@
-"""Single-register stores. Remote records contain authenticated ciphertext only."""
+"""Single-register stores. Third-party memory services receive authenticated ciphertext only."""
 
 import base64
 import gzip
@@ -7,7 +7,8 @@ import json
 import lzma
 import re
 import sqlite3
-from contextlib import closing
+import threading
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from nacl.secret import SecretBox
@@ -37,26 +38,44 @@ def secret(path):
     return value
 
 
-class SQLite:
-    def __init__(self, root):
-        self.path = root / "register.sqlite"
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS head (id INTEGER PRIMARY KEY CHECK(id=1),"
-                " version INTEGER NOT NULL, payload BLOB NOT NULL)"
-            )
+_enrollment = threading.local()
 
+
+@contextmanager
+def enrollment(location, db):
+    """Bind synchronous register and account changes to the same transaction."""
+    if hasattr(_enrollment, "connection"):
+        raise RuntimeError("Nested enrollment is not supported.")
+    _enrollment.connection = (location, db)
+    try:
+        yield db
+    finally:
+        del _enrollment.connection
+
+
+def active_connection(location):
+    if hasattr(_enrollment, "connection"):
+        current, db = _enrollment.connection
+        if current != location:
+            raise ValueError("Cannot enroll in two databases in one transaction.")
+        return db
+    return None
+
+
+class SQLRegister:
     def read(self):
-        with closing(sqlite3.connect(self.path)) as db:
+        with self.db() as db:
             return db.execute("SELECT version,payload FROM head WHERE id=1").fetchone() or (
                 None,
                 None,
             )
 
     def write(self, version, raw):
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with self.db() as db:
             if version is None:
-                cursor = db.execute("INSERT OR IGNORE INTO head VALUES(1,1,?)", (raw,))
+                cursor = db.execute(
+                    "INSERT INTO head VALUES(1,1,?) ON CONFLICT(id) DO NOTHING", (raw,)
+                )
             else:
                 cursor = db.execute(
                     "UPDATE head SET version=version+1,payload=? WHERE id=1 AND version=?",
@@ -64,6 +83,25 @@ class SQLite:
                 )
             if cursor.rowcount != 1:
                 raise Conflict("Register changed. Reload before editing.")
+
+
+class SQLite(SQLRegister):
+    def __init__(self, root):
+        self.path = root / "register.sqlite"
+        with self.db() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS head (id INTEGER PRIMARY KEY CHECK(id=1),"
+                " version INTEGER NOT NULL, payload BLOB NOT NULL)"
+            )
+
+    @contextmanager
+    def db(self):
+        active = active_connection(self.path)
+        if active is not None:
+            yield active
+        else:
+            with closing(sqlite3.connect(self.path)) as db, db:
+                yield db
 
 
 class Site:
@@ -173,19 +211,29 @@ def connect(root, config):
     # "claude" is live SQLite plus encrypted checkpoints kept by a signed-in Claude Code session.
     if config["provider"] in ("sqlite", "claude"):
         return SQLite(root)
+    if config["provider"] == "postgres":
+        from .pg import Postgres
+
+        return Postgres()
     backend = {"openai": Site, "anthropic": Anthropic}[config["provider"]](config)
     return Encrypted(backend, bytes.fromhex(secret(root / "storage.key")))
 
 
-def initialize(root, config, raw):
+def initialize(root, config, raw, *, attach=False):
     path = root / "storage.json"
     require(not path.exists(), "A register is already configured.")
-    if config["provider"] != "sqlite":
+    if config["provider"] == "postgres":
+        config = {"provider": "postgres"}
+    elif config["provider"] != "sqlite":
         config["database"] = random(16).hex()
         key = root / "storage.key"
         if not key.exists():
             records.save(key, random(SecretBox.KEY_SIZE).hex().encode())
     store = connect(root, config)
+    if attach and config["provider"] == "postgres" and store.read()[0] is not None:
+        # A container can be replaced while its database survives.
+        records.save(path, config)
+        return
     store.write(None, raw)
     records.save(path, config)
     if store.read()[1] != raw:

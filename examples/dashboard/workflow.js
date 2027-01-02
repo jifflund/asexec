@@ -2,6 +2,10 @@
 let demoPeople = samplePeople,
   keyEvents = [];
 let boardRevision = -1;
+let enrollment = false,
+  isOwner = false,
+  offlinePlan = false,
+  teamEnabled = false;
 const fakePerson = (name) => demoPeople.find((p) => p.name === name);
 const visibleName = (name) =>
   demoPeople.find((p) => p.originalName === name || p.numberedName === name)?.name || name;
@@ -206,15 +210,24 @@ async function loadBoard(view) {
   if (teamGateway) {
     operator = data.authenticatedName;
     linkedDocsEnabled = !!data.linkedDocsEnabled;
-    administrator = !localStorage.getItem(adminOff());
+    enrollment = !!data.enrollment;
+    isOwner = enrollment && !!data.isOwner;
+    teamEnabled = !!data.teamEnabled && enrollment;
+    offlinePlan = !!data.manualPlans && enrollment;
+    administrator = !enrollment && !localStorage.getItem(adminOff());
+    if (enrollment) {
+      const user = data.people.find((p) => p.name === operator);
+      teamKey = user && (await deviceKeys("get", user.keyid));
+      if (teamKey) teamKey.name = operator;
+    }
     keysHere = !!data.keysHere;
     localKey = !!data.localKey;
-    switching = !!data.switching;
+    switching = !enrollment && !!data.switching;
     noteImports(data.imports);
   }
   runs = data.runs;
   directoryUsers = data.people;
-  demoPeople = data.demoPeople || samplePeople;
+  demoPeople = enrollment ? [] : data.demoPeople || samplePeople;
   if (!teamGateway && operator && visibleName(operator) !== operator) {
     operator = visibleName(operator);
     sessionStorage.setItem("asexec-operator", operator);
@@ -472,7 +485,7 @@ async function dispatch(action, afterSave) {
   let saved = false;
   try {
     const { run, view } = await sendBoard(
-      ["addPlan", "updateSource"].includes(action.kind)
+      ["addPlan", "updateSource", "snapshot"].includes(action.kind)
         ? action
         : {
             ...action,
@@ -542,7 +555,54 @@ function canExtract(r) {
   return r.sourceType === "snapshot" && r.editable && !r.archived && !r.rows.length;
 }
 const isLink = (text) => /^https?:\/\/\S+$/.test(text.trim());
+function addManualPlan() {
+  panel(
+    "Add plan",
+    input("docName", "Experiment name") +
+      area("docURL", "Plan text", "", 8) +
+      "<p>Offline mode saves the full plan. Only the first nonempty line becomes an approval promise assigned to you. Check the remaining duties and add them manually. No model reviews this plan.</p>" +
+      "<details><summary>Import a live Google Doc</summary><p>Connect the document reader and OpenAI model using the Docker guide, then reopen Add plan to paste a Google Doc link.</p></details>" +
+      errors(),
+    button("cancel", "Cancel") + button("extractPlan", "Review plan", "primary"),
+  );
+  $("cancel").onclick = () => drawer.close();
+  const review = $("extractPlan");
+  const reset = () => {
+    review.textContent = "Review plan";
+    $("manualPreview")?.remove();
+  };
+  $("docName").oninput = $("docURL").oninput = reset;
+  review.onclick = () => {
+    const title = $("docName").value.trim();
+    const source = $("docURL").value;
+    if (!title) return fail(Error("Name the experiment."));
+    if (!source.trim() || isLink(source))
+      return fail(Error("Paste the plan text for offline review."));
+    const lines = source.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/);
+    const index = lines.findIndex((line) => line.trim());
+    const text = lines[index].trim();
+    if (!$("manualPreview")) {
+      const preview = document.createElement("p");
+      preview.id = "manualPreview";
+      preview.textContent = "Approval only · " + operator + " · Line " + (index + 1) + " — " + text;
+      $("error").textContent = "";
+      $("error").before(preview);
+      review.textContent = "Add plan";
+      preview.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    dispatch({
+      kind: "snapshot",
+      title,
+      source,
+      promises: [{ text, phase: "approval", names: [operator], clauses: ["L" + (index + 1)] }],
+    });
+  };
+  $("docName").focus();
+}
+
 function addDocument() {
+  if (offlinePlan) return addManualPlan();
   if (teamGateway) {
     panel(
       "Add plan",
@@ -618,7 +678,8 @@ function managedPromise(p) {
       input(
         "names",
         "Required signers, separated by commas",
-        p?.signers.map((s) => s.name).join(", "),
+        p?.signers.map((s) => s.name).join(", ") ??
+          (enrollment && directoryUsers.length === 1 ? operator : ""),
       ) +
       '<small>Type a name or title. Use Enter to select and a comma to add another signer.</small><p class="alert" id="strangers" role="status"></p>' +
       input(
@@ -662,7 +723,10 @@ function managedPromise(p) {
     if (document.activeElement === $("names")) names.pop();
     const unknown = names.filter((x) => x && !listed.has(x.toLowerCase()));
     $("strangers").textContent = unknown.length
-      ? unknown.join(", ") + " cannot sign until someone adds them in People & keys."
+      ? unknown.join(", ") +
+        (enrollment
+          ? " must accept a team invitation before assignment."
+          : " cannot sign until someone adds them in People & keys.")
       : "";
   };
   $("names").addEventListener("input", strangers);
@@ -930,6 +994,7 @@ function nextTask(r) {
   const waiting = [...pending("promise"), ...pending("evidence")];
   const left = waiting.map((s) => s.name).filter((name) => !hasKey(name));
   if (
+    !enrollment &&
     left.length &&
     hasKey(operator) &&
     (!fakePerson(operator) || left.every((n) => n.startsWith("Fake ")))
@@ -1063,7 +1128,7 @@ function experimentStatus(r, next) {
     : [
         signing.size && nameList(signing) + " must sign",
         keyless.length &&
-          (ended
+          (ended && !enrollment
             ? "An Administrator must sign for " + nameList(keyless)
             : nameList(keyless) + (new Set(keyless).size > 1 ? " have" : " has") + " no key"),
         proving.size && nameList(proving) + " must add evidence",
@@ -1191,7 +1256,9 @@ function doNext() {
       panel(
         "Resolve missing key",
         guidance(next) +
-          "<p>Open People &amp; keys to upload or replace the public key. An administrator must approve it. Then return to this experiment.</p>" +
+          (enrollment
+            ? "<p>Choose a current member. If someone needs to join, ask the owner to send an invitation from People &amp; keys.</p>"
+            : "<p>Open People &amp; keys to upload or replace the public key. An administrator must approve it. Then return to this experiment.</p>") +
           errors(),
         (active.editable && !p.deletion ? button("assignSigner", "Change signer") : "") +
           button("openPeople", "Open People & keys", "primary"),
@@ -1248,6 +1315,7 @@ function workflowStep(i) {
   if (i === 0) {
     const update = canUpdateSource(r);
     const publish =
+      !enrollment &&
       r.managed &&
       r.editable &&
       r.sourceType !== "snapshot" &&
@@ -1710,6 +1778,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
   const admin = administrator && me;
   cover = cover && (pending.find((x) => x.id === cover.id && x.name === cover.name) || cover);
   const offerAdmin =
+    !enrollment &&
     !administrator &&
     me &&
     pending.some((x) => x.name !== operator && (!me.demo || fakePerson(x.name)));
@@ -1815,7 +1884,9 @@ function decisions(kind, rows, session, cover, fromRow = false) {
         (!automatic
           ? '<input id="localKey" type="file" aria-label="AsExec private key" hidden><p id="keyStatus">' +
             (selectedKey()
-              ? "Key ready for this tab"
+              ? enrollment
+                ? "Signing locally with your saved key"
+                : "Key ready for this tab"
               : "Choose your private key to sign on this device.") +
             "</p>"
           : keyMissing
@@ -2039,6 +2110,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
     const input = $("localKey");
     const choose = $("chooseKey");
     choose.onclick = () => input.click();
+    choose.hidden = enrollment && !!selectedKey();
     function showKeyAction() {
       const ready = Boolean(selectedKey());
       $("approveOne").hidden = !ready;
@@ -2487,6 +2559,7 @@ const actingAs = () => {
 // Administrator is on by default. Each browser remembers the choice for each person.
 const adminOff = () => "asexec-admin-off:" + operator;
 function setAdmin(on) {
+  if (enrollment) return;
   if (on) localStorage.removeItem(adminOff());
   else localStorage.setItem(adminOff(), "1");
   administrator = on;
@@ -2496,7 +2569,7 @@ function setAdmin(on) {
 }
 function showOperator() {
   const admin = $("admin");
-  admin.hidden = !teamGateway;
+  admin.hidden = !teamGateway || enrollment;
   admin.textContent = "Admin: " + (administrator ? "On" : "Off");
   admin.setAttribute("aria-pressed", administrator);
   admin.title = administrator
@@ -2578,7 +2651,7 @@ function chooseOperator() {
           "<p>Anyone can add a plan, edit promises and record evidence. Signature requests are automatic.</p>" +
           "<h3>Turn it on to manage people and approvals</h3>" +
           "<p>You can add another person, approve their public key or withdraw someone else’s deletion request.</p>" +
-          "<h3>Who signs?</h3><p>Normally you sign your own requests. As Administrator, choose Sign for beside a pending request. While reviewing your own work, open More details to see All pending requests. Use your own key. History shows who signed, for example “Fake Safety Reviewer, as Administrator, signed the promise for Fake CEO.”</p></div>"
+          "<h3>Who signs?</h3><p>Normally you sign your own requests. As Administrator, choose Sign for beside a pending request. While reviewing your own work, open More details to see All pending requests. Use your own key. History names the administrator who signed and the person they signed for.</p></div>"
         : "") +
       errors(),
     button("identify", operator ? "Apply" : "Continue", "primary"),

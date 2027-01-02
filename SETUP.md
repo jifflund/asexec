@@ -1,5 +1,10 @@
 # Setup
 
+**[Start with one person or invite a private team using Docker Compose](docker/README.md).**
+This setup starts empty. The owner and each invited member sign on their own devices.
+The non-Docker instructions below describe the separate legacy gateway and practice exercises.
+Their shared administration and sample identities do not apply to Docker.
+
 Pick one. Run every command from the checkout root, on macOS or Linux.
 
 - [Claude Code](#claude-code)

@@ -1885,7 +1885,9 @@ function deleteForm(p) {
           signed.length
             ? names + " signed this promise and must approve. It stays until then."
             : ask.length
-              ? "Nobody signed it yet. Turn on Admin to delete it at once. Otherwise " +
+              ? (enrollment
+                  ? "Nobody signed it yet. "
+                  : "Nobody signed it yet. Turn on Admin to delete it at once. Otherwise ") +
                 names +
                 " must approve."
               : "Nobody has to approve. It is deleted at once and stays in history.",
@@ -2029,7 +2031,9 @@ help.onclick = () =>
     "Keyboard shortcuts",
     [
       ...Object.entries(commands),
-      ...(keysHere ? [] : [["U, G on People", "Upload a public key, generate a key pair"]]),
+      ...(keysHere || enrollment
+        ? []
+        : [["U, G on People", "Upload a public key, generate a key pair"]]),
     ]
       .map(([key, v]) => `<div class="keyline"><span>${v}</span><kbd>${key}</kbd></div>`)
       .join(""),

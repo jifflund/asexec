@@ -1,5 +1,10 @@
 # AsExec for a private team
 
+**[Start with one person or invite a private team using Docker Compose](../../docker/README.md).**
+This setup starts empty. The owner and each invited member sign on their own devices.
+The non-Docker instructions below describe the separate legacy gateway and practice exercises.
+Their shared administration and sample identities do not apply to Docker.
+
 One person runs a gateway. Everyone opens the same dashboard in a browser.
 An agent using [Codex](https://developers.openai.com/codex/mcp), [Claude Code](https://code.claude.com/docs/en/mcp)
 or another Streamable HTTP MCP client connects to the same gateway at `/mcp`.

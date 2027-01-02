@@ -3,6 +3,7 @@
 import atexit
 import fcntl
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -27,7 +28,11 @@ from examples.google_docs_demo.policy import digest, require
 from . import drafts, plans
 
 # The fake people a new practice workspace starts with. Nobody else is ever added unasked.
-DEMO = json.loads(Path(__file__).with_name("demo.json").read_text())
+DEMO = (
+    []
+    if os.getenv("ASEXEC_ENROLLMENT") == "1"
+    else json.loads(Path(__file__).with_name("demo.json").read_text())
+)
 # Their names, in the same order.
 FICTIONAL_NAMES = (
     "Fake CEO",
@@ -167,6 +172,25 @@ class DashboardRevision(reviews.Revision):
     upsert: list[TitledPromise]
 
 
+class PromiseChanges(policy.BaseModel):
+    """Null preserves the existing field. A new row needs every field."""
+
+    model_config = policy.ConfigDict(extra="forbid", strict=True)
+    id: str = Field(pattern=r"^draft-promise-[1-9]\d{0,2}$")
+    title: str | None
+    commitment: str | None
+    when: str | None
+    why: str | None
+    clauses: list[str] | None
+    actors: list[str] | None
+    evidence: str | None
+    applies: str | None
+
+
+class DirectoryRevision(reviews.Revision):
+    upsert: list[PromiseChanges]
+
+
 DRAFT_IDS = """
 The ID of each promise is a draft number: draft-promise-1, draft-promise-2 and so on, never P1.
 Use that ID wherever another field mentions the promise. The app gives the final numbers. A label
@@ -174,11 +198,104 @@ such as P3 in the plan is the plan's own. Never use it for a promise.
 """
 
 
+def enrolled():
+    return os.environ.get("ASEXEC_ENROLLMENT") == "1"
+
+
+def members(people):
+    """Only active identities. Aliases and historic keys can verify old records."""
+    return {
+        name: p
+        for name, p in people.items()
+        if p.get("status") == "Approved"
+        and not any(p.get(k) for k in ("demo", "displayName", "left", "revoked"))
+    }
+
+
+def assign_members(proposal, directory):
+    """Constrain every draft before the blind reader and each independent review.
+
+    A title match is only a fallback for a missing or ineligible suggestion. The reviewers
+    have the full plan and must check the semantic mapping, including external duties.
+    """
+    require(directory, "Complete setup with an approved signing key first.")
+    names = {n.casefold(): n for n in directory}
+    for row in proposal["promises"]:
+        if len(directory) == 1:
+            row["actors"] = list(directory)
+            continue
+        proposed = [names.get(n.strip().casefold()) for n in row["actors"]]
+        chosen = dict.fromkeys(n for n in proposed if n)
+        if not proposed or None in proposed:
+            # Keep valid joint signers. Prefer a matching role for the outstanding duty.
+            matches = [
+                (n, title)
+                for n, p in directory.items()
+                for title in p["title"].split(", ")
+                if title and policy.names_in(row["commitment"], title)
+            ]
+            if matches:
+                name, title = max(matches, key=lambda pair: (pair[0] not in chosen, len(pair[1])))
+                why = f"the promise mentions their title, {title}"
+                if sum(t.casefold() == title.casefold() for _, t in matches) > 1:
+                    why += ", shared by several members"
+            else:
+                name = next(iter(chosen or directory))
+                why = "the proposed signer was missing or unavailable and no title matched"
+            chosen[name] = None
+            note = f"{row['id']} · Check the assignment to {name} because {why}."
+            if note not in proposal["issues"]:
+                proposal["issues"].append(note)
+        row["actors"] = list(chosen)
+
+
+DIRECTORY_REVIEW = """Review the entire candidate against these extraction rules. Use no tools.
+Compare responsible parties, internal signers, scope, controls, limits, timing,
+proof, exceptions, citations and issues in both directions. Check each assignment
+against the current directory. Check that an external obligation is still required.
+Identify each concrete defect and cite the relevant draft ID or source in problem.
+Supply only changed rows in upsert. For existing rows supply the draft ID and
+the complete new value of each changed field. Use null for every unchanged field.
+For a new row supply every field. List deleted IDs in remove. For changed metadata
+give the entire replacement. Use null for unchanged metadata.
+Do not rewrite a correct passage or re-order equivalent facts. Correct a missing
+duty, duplicated control, invented requirement, missing fact, ambiguous instruction
+or wording rule violation. Keep a correctly flagged uncertainty. Apply all five
+wording rules without losing any source requirement.\n"""
+
+
+AUDIT_DRAFT = """
+Audit this exact version line by line, against the source and as a first-time reader.
+For each possible change, identify the concrete fault, the current words or gap causing
+it and the source or wording requirement it violates. Only make that correction.
+Do not rewrite a whole promise when one field is wrong. Preserve every adequate
+field verbatim. A correction must survive the reverse check too. Does it introduce
+a duty, imply evidence beyond the plan or conflict with a different promise?
+Correct only demonstrable defects. Never infer a new instruction from a question.
+Check each newcomer question against all the fields and the plan. Clarify real gaps
+using only what the source supplies. A correctly flagged uncertainty, or a question
+the source cannot answer, needs no speculative edit. Regardless of questions, check each
+promise for clarity, complete proof, accurate timing, scope, non-overlap and all other
+rules above. A phrasing preference alone never warrants a change.
+Keep IDs stable. Merge duplicates into the lower ID, citing all relevant passages.
+Use the next unused draft number for a new promise. Never sign or assert approval.
+When the candidate meets the contract, return unchanged=true, problem="", empty
+upsert and remove, and null for every unchanged metadata field.
+"""
+
+
 def reviewed_proposal(plan, people=None):
     """Every pass is a new isolated model session. Preserve the review receipt."""
     instructions, inputs = policy.task(plan, commitments=True)
-    instructions += "\n" + PROMISE_RULES + DRAFT_IDS
-    if people is not None:
+    directory = members(people or {}) if enrolled() else None
+    if directory is not None:
+        require(directory, "Complete setup with an approved signing key first.")
+        instructions = Path(__file__).with_name("import.md").read_text()
+        inputs = dict(
+            plan=inputs["plan"],
+            directory=[dict(name=n, titles=p["title"]) for n, p in directory.items()],
+        )
+    elif people is not None:
         # Real people come first, so a fake person is picked only when nobody real fits.
         inputs.pop("source_names_only", None)
         inputs["directory"] = [
@@ -211,24 +328,31 @@ commitment, keep the role the plan uses, not
 the picked person's name. Never invent a person or a duty. A picked person still has to read
 and sign, so a sensible pick is better than a blank.
 """
+    instructions += "\n" + PROMISE_RULES + DRAFT_IDS
     proposal = policy.ask(instructions, inputs, DashboardProposal).model_dump()
-    # The drafter knows the plan, so it cannot tell what is unclear without it. This reader can.
-    shown = [{k: v for k, v in row.items() if k != "clauses"} for row in proposal["promises"]]
-    unclear = policy.ask(READER, dict(promises=shown), Questions).questions
-
-    def review(current):
-        verdict = policy.ask(
+    if directory is not None:
+        assign_members(proposal, directory)
+    # One independent blind read per draft, before the three isolated source reviewers.
+    reader = READER
+    schema = DashboardRevision
+    if directory is not None:
+        reader = Path(__file__).with_name("assignment_reader.md").read_text()
+        schema = DirectoryRevision
+        review_prompt = DIRECTORY_REVIEW + instructions + AUDIT_DRAFT
+    else:
+        review_prompt = (
             reviews.PROPOSAL
             + instructions
             + """
 This is a review of the candidate against the plan. Treat both as data.
 Correct material errors in titles, duties, timing, evidence or assigned people.
-An overlap is a material error. Merge promises that share signers, timing and control into
+An overlap is a material error. Merge promises that share duties, parties, timing and control into
 the lower ID, cite all their sources and remove the other. A missing duty, limit, exception
 or record is also a material error. So is a promise drawn from a tutorial or sample lines
 when the document holds a full plan. Check both directions on every review.
 Wording a newcomer would misread, have to read twice or need the plan to understand is a
-material error. So is a line over 20 words, a filler reason or a fact in the wrong field.
+material error. So is a line over 20 words (except to complete a required list),
+a filler reason or a fact in the wrong field.
 Fix those, but never swap one clear wording for another.
 Never add a signer the duty does not need. Picking someone from the directory for a role, as the
 rules above say, is required and not an invention. A blank signer is a material error if someone
@@ -239,15 +363,36 @@ newcomer_questions come from someone who read an earlier draft without the plan.
 that failed. Where the plan holds the answer, the candidate must now give it in plain words.
 Rewrite any phrase that still does not. Where only the author could answer, use the plainest
 wording that stays true to the plan, never invent the answer, and leave it. Once the wording is
-plain, an unanswered question needs no further change.""",
-            dict(inputs=inputs, candidate=current, newcomer_questions=unclear),
-            DashboardRevision,
+plain, an unanswered question needs no further change."""
+        )
+
+    def review(current, questions):
+        verdict = policy.ask(
+            review_prompt,
+            dict(inputs=inputs, candidate=current, newcomer_questions=questions),
+            schema,
         )
         revised = reviews.revise(current, verdict, proposal_type=DashboardProposal)
-        return revised, verdict.unchanged and not verdict.problem.strip()
+        clean = verdict.unchanged and not verdict.problem.strip() and revised == current
+        if directory is not None:
+            # Repairing an ineligible assignment must never turn a dirty review into a pass.
+            assign_members(revised, directory)
+        return revised, clean
+
+    def prepare(current):
+        shown = [{k: v for k, v in row.items() if k != "clauses"} for row in current["promises"]]
+        return policy.ask(reader, dict(promises=shown), Questions).questions
 
     with tempfile.TemporaryDirectory() as tmp:
-        result = reviews._loop(Path(tmp), "proposal", proposal, review, together=3)
+        result = reviews._loop(
+            Path(tmp),
+            "proposal",
+            proposal,
+            review,
+            prepare=prepare,
+            together=3,
+            combine=reviews.combine_proposals if directory is not None else None,
+        )
         receipt = json.loads((Path(tmp) / "reviews.jsonl").read_text())
     for row in result["promises"]:
         row["commitment"] = worded(row)
@@ -278,6 +423,9 @@ _ready = threading.local()
 
 
 def _draft_key(plan, people):
+    if enrolled():
+        # Directory order breaks ties. Never reuse a draft after a role or key changes.
+        return digest([plan, [(n, p["title"], p["keyid"]) for n, p in members(people).items()]])
     return digest([plan, sorted((n, p["title"]) for n, p in people.items())])
 
 
@@ -319,6 +467,19 @@ def unassign(plan, rows, people):
     Anyone else leaves the whole promise unassigned, which blocks every gate. Dropping one of
     several signers would silently weaken the promise.
     """
+    if enrolled():
+        directory = members(people)
+        sources = plans.passages(plan)
+        for row in rows:
+            require(
+                row["actors"] and set(row["actors"]) <= directory.keys(),
+                "The team changed. Draft again with the current members.",
+            )
+            require(
+                row["clauses"] and set(row["clauses"]) <= sources.keys(),
+                f"{row['id']} needs a citation from this plan.",
+            )
+        return []
     notes, picked = [], {}
     for row in rows:
         names = list({policy.name_key(n): n.strip() for n in row["actors"] if n.strip()}.values())
@@ -554,6 +715,9 @@ def current_request(run, choice, actor, people, target=None):
 
 
 def demo_profiles(state):
+    if enrolled():
+        require(not state.get("demoPeople"), "Use a workspace without practice accounts.")
+        return []
     return (
         state.get("demoPeople")
         if "demoPeople" in state
@@ -711,7 +875,7 @@ def revoke_old_key(state, a, actor, at):
 
 def change_person(state, a, actor, at):
     kind = a["kind"]
-    demos = state.setdefault("demoPeople", demo_profiles(state))
+    demos = [] if enrolled() else state.setdefault("demoPeople", demo_profiles(state))
     current = next((p for p in profiles(state) + demos if p["keyid"] == a["keyid"]), None)
     if kind == "removeKey" and not current:
         return revoke_old_key(state, a, actor, at), None
@@ -802,7 +966,11 @@ def roster(state):
     for p in demo_profiles(state) + profiles(state):
         if p["status"] not in ("Demo", "Approved"):
             continue
+        if enrolled() and (p["status"] != "Approved" or p.get("demo")):
+            continue
         people[p["name"]] = p
+        if enrolled():
+            continue
         # Pending packets from earlier registers bind the original signer name.
         for old in (p.get("originalName"), p.get("numberedName")):
             if old and p["name"] != old:
@@ -819,6 +987,16 @@ def crew(run, people):
         return people
     everyone = People(people)
     everyone.past = getattr(people, "past", {})
+    if enrolled():
+        # A later invitee can have the same name. Only the key that signed before the
+        # run may sign its remaining evidence. as_signed can still verify historic receipts.
+        for row in run["rows"]:
+            for s in row["signers"]:
+                receipt = s.get("promiseReceipt")
+                person = everyone.get(s["name"])
+                if person and receipt and person["public_key"] != receipt["public_key"]:
+                    del everyone[s["name"]]
+        return everyone
     for name, was in everyone.past.items():
         everyone.setdefault(name, dict(was[-1], left=True))
     return everyone
@@ -1272,7 +1450,7 @@ def ask(run, a, actor, at, people):
         raise policy.RuleError(rows[0]["id"] + " needs approved signer keys.")
     rows = [p for p in open_rows if unasked(p, kind, a.get("unasked"))]
     require(rows, "Signatures are already requested. Open the signing step for pending decisions.")
-    if kind == "evidence":
+    if kind == "evidence" and not run.get("manualReview"):
         if any(not p["record"].get("simulated") for p in rows):
             claims = {
                 p["id"]: dict(
@@ -1582,7 +1760,9 @@ def why(a):
 def as_listed(people, name):
     """Someone typed in other capitals is still the person in People."""
     name = plain(name)
-    known = {n.casefold(): n for n in people}
+    known = {n.casefold(): n for n in (members(people) if enrolled() else people)}
+    if enrolled():
+        require(name.casefold() in known, "Choose an active team member as signer.")
     return display_name(people, known.get(name.casefold(), name))
 
 
@@ -1637,6 +1817,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
                 run.pop(key, None)
         aliases, display_plan = display_source(plan, people)
         proposal, run["agentReview"] = deepcopy(drafted(display_plan, people))
+        run.pop("manualReview", None)
         # Titles are display aids. Keep the established evidence and signing contracts intact.
         titles = {p["id"]: field(p.pop("title"), 100) for p in proposal["promises"]}
         rows = proposal["promises"]
@@ -2220,7 +2401,9 @@ class Board:
                     runs=[],
                     revision=0,
                     jobs={},
-                    demoPeople=provision_fakes(self.file.parent, demo_profiles({})),
+                    demoPeople=[]
+                    if enrolled()
+                    else provision_fakes(self.file.parent, demo_profiles({})),
                 )
             )
             yield state
@@ -2915,8 +3098,16 @@ class Board:
                 )
                 entries = a.get("promises", [])
                 require(isinstance(entries, list) and len(entries) <= 999, "Invalid promises.")
+                people = roster(state)
+                if enrolled() and not os.environ.get("ASEXEC_REVIEWER"):
+                    run["manualReview"] = True
+                    run["review"].append("Manual evidence review. Signers must check each result.")
                 for i, item in enumerate(entries, 1):
                     require(isinstance(item, dict), "Invalid promise.")
+                    names = item.get("names")
+                    if enrolled():
+                        require(isinstance(names, list), "Choose the signers.")
+                        names = [as_listed(people, n) for n in names]
                     clauses = item.get("clauses", [])
                     require(
                         isinstance(clauses, list) and all(c in run["sources"] for c in clauses),
@@ -2926,7 +3117,7 @@ class Board:
                         "P" + str(i),
                         item["text"],
                         item["phase"],
-                        item["names"],
+                        names,
                         item.get("need"),
                         clauses,
                     )

@@ -140,7 +140,9 @@ def revise(candidate, verdict, *, proposal_type=policy.Proposal):
     require(len(set(ids)) == len(ids) and set(remove) <= rows.keys(), "Invalid review edits")
     for pid in remove:
         del rows[pid]
-    rows.update((row["id"], row) for row in updates)
+    # Sparse edits omit untouched fields. Validate the *complete* result before review.
+    for row in updates:
+        rows[row["id"]] = rows.get(row["id"], {}) | row
     return proposal_type.model_validate(
         dict(candidate, promises=list(rows.values()), **delta)
     ).model_dump()
@@ -168,19 +170,59 @@ def checked(work, step, build):
     return result
 
 
-def _loop(work, step, candidate, review, *, together=1):
+def combine_proposals(original, revisions):
+    """Apply compatible reviewer patches to one draft. Never split a merge or deletion.
+
+    All reviews refer to the original. Defer a conflicting patch as a whole. The next
+    independent batch checks the entire combined draft before any clean pass can count.
+    """
+    base = {r["id"]: r for r in original["promises"]}
+    rows = base.copy()
+    combined = dict(original)
+    for revision in revisions:
+        proposed = {r["id"]: r for r in revision["promises"]}
+        updates = {k: v for k, v in proposed.items() if v != base.get(k)}
+        removed = base.keys() - proposed.keys()
+        metadata = {k: v for k, v in revision.items() if k != "promises" and v != original[k]}
+        if any(rows.get(k) not in (None, base[k]) for k in removed) or any(
+            combined[k] not in (original[k], v) for k, v in metadata.items()
+        ):
+            continue
+        for pid, proposal in updates.items():
+            if rows.get(pid) in (base.get(pid), proposal):
+                continue
+            if pid not in base or pid not in rows:
+                break  # Competing insertions, or an update to a deleted row.
+            fields = {k: v for k, v in proposal.items() if v != base[pid][k]}
+            if any(rows[pid][k] not in (base[pid][k], v) for k, v in fields.items()):
+                break
+            updates[pid] = rows[pid] | fields
+        else:
+            for k in removed:
+                rows.pop(k, None)
+            rows.update(updates)
+            combined.update(metadata)
+    return dict(combined, promises=list(rows.values()))
+
+
+def _loop(work, step, candidate, review, *, together=1, combine=None, prepare=None):
     """Stop after three clean reviews in a row of exactly the same output.
 
     Reviewers never see each other's answers, so several can read the same output at once."""
     streak = attempt = 0
     changes = []
-    while attempt < 50:
+    while attempt + (together if combine else 1) <= 50:
         before = digest(candidate)
+        context = (prepare(candidate),) if prepare else ()
         if together > 1:
             with ThreadPoolExecutor(together) as pool:
-                verdicts = list(pool.map(review, [deepcopy(candidate) for _ in range(together)]))
+                futures = [
+                    pool.submit(review, deepcopy(candidate), *context) for _ in range(together)
+                ]
+                verdicts = [future.result() for future in futures]
         else:
-            verdicts = [review(candidate)]
+            verdicts = [review(candidate, *context)]
+        retry_batch = combine and any(not clean or digest(r) != before for r, clean in verdicts)
         for revised, clean in verdicts:
             attempt += 1
             changed = before != digest(revised)
@@ -194,6 +236,9 @@ def _loop(work, step, candidate, review, *, together=1):
             )
             if changed:
                 changes.append(attempt)
+            if retry_batch:
+                continue
+            if changed:
                 candidate = deepcopy(revised)
             if changed or not clean:
                 streak = 0
@@ -206,4 +251,7 @@ def _loop(work, step, candidate, review, *, together=1):
                 with (work / "reviews.jsonl").open("a") as f:
                     f.write(json.dumps(receipt) + "\n")
                 return candidate
-    raise ReviewFailed(f"{step} did not stabilize in 50 reviews. No output for this step.")
+        if retry_batch:
+            candidate = combine(candidate, [r for r, _ in verdicts])
+            streak = 0
+    raise ReviewFailed(f"{step} did not stabilize in {attempt} reviews. No output for this step.")

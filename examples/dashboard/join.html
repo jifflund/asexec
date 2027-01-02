@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AsExec · Sign in</title>
+<style>/* STYLE */
+#join {margin: 8vh auto; width: min(94%, 30rem); padding: 2rem}
+#join label, #join input, #join button, #join select {display:block; width:100%; margin: 0.6rem 0}
+#join [hidden] {display:none}
+#join p {color:var(--muted)}
+#join #message {color:var(--red)}
+</style>
+<main id="join" class="box">
+<strong>AsExec</strong>
+<h1 id="heading">Open your workspace</h1>
+<form id="login" hidden>
+  <label for="account">Sign in on this device</label>
+  <select id="account"></select>
+  <button class="primary">Sign in</button>
+</form>
+<form id="start">
+  <p>Use the setup link from the workspace host or the invitation from your team.</p>
+  <details><summary>First time setting up as owner?</summary><p>On the host, run <code>docker compose exec app python -m examples.dashboard.container owner</code>. Open the private link in this browser.</p></details>
+  <label for="code">Private setup or invitation code</label>
+  <input type="password" id="code" required autocomplete="off">
+  <button>Continue</button>
+</form>
+<form id="accept" hidden>
+  <label for="name">Name</label>
+  <input id="name" required maxlength="100" autocomplete="name">
+  <label for="title">Title</label>
+  <input id="title" required maxlength="100" autocomplete="organization-title">
+  <p>This browser will create and keep your private signing key. Only the public key goes to the workspace. Use a private browser profile on your own device.</p>
+  <p>After joining, save a backup in People &amp; keys before clearing browser data.</p>
+  <button id="claim" class="primary">Accept invitation</button>
+</form>
+<details id="restore">
+  <summary>Sign in with a saved key</summary>
+  <p>Your private key stays here. After verification it will be saved in this browser for signing.</p>
+  <label for="backup">Your AsExec private key file</label>
+  <input type="file" id="backup">
+</details>
+<p id="message" role="alert"></p>
+</main>
+<script>
+/* DIRECTORY */
+/* LOCAL_KEYS */
+/* JOIN */
+</script>
+</html>
