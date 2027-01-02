@@ -354,8 +354,8 @@ def linked(tmp_path, monkeypatch):
     gateway.docs = gateway.board.allowed_docs = frozenset([board.doc_id(DOC)])
     person = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
 
-    def add():
-        action = dict(kind="addPlan", operationId=uuid.uuid4().hex, title="Linked", url=DOC)
+    def add(title="Linked"):
+        action = dict(kind="addPlan", operationId=uuid.uuid4().hex, title=title, url=DOC)
         return gateway.change(person, action, "MCP")
 
     return gateway, person, doc, add
@@ -364,7 +364,11 @@ def linked(tmp_path, monkeypatch):
 def test_promises_follow_the_doc(linked):
     gateway, person, doc, add = linked
     # Two experiments may share a Doc. Both must follow it.
-    add(), add()
+    add(), add("Linked again")
+    drafts = doc["drafts"]
+    with pytest.raises(policy.RuleError, match="already exists"):
+        add(" LINKED ")
+    assert doc["drafts"] == drafts, "a used name must fail before any drafting"
     runs = lambda: gateway.view(person)["runs"]  # noqa: E731
     check = gateway.watcher.check
     original, before = doc["text"], runs()
@@ -450,7 +454,9 @@ def test_slow_imports_survive_short_client_limits(linked, monkeypatch):
         assert reply["drafting"] and not reply["saved"]
     with pytest.raises(ValueError, match="already used"):
         gateway.tool(person, "create_experiment", dict(action=action | dict(title="Other")))
-    browser = dict(action, operationId="browser")
+    with pytest.raises(policy.RuleError, match="being added"):
+        gateway.dashboard(person, dict(action, operationId="same name", title=" long"))
+    browser = dict(action, operationId="browser", title="Browser")
     job = gateway.dashboard(person, browser)["job"]
     assert gateway.dashboard(person, browser)["job"] == job, "a resent save joins the first"
     assert gateway.job(person, job) == {"done": False}
@@ -864,7 +870,7 @@ def test_mcp_link_updates_the_browser_and_checks_authorization(tmp_path, monkeyp
     rid = gateway.change(
         person, dict(kind="addPlan", url=LINK, title="Test", operationId="first"), "team browser"
     )
-    other = gateway.change(person, plan(), "team browser")
+    other = gateway.change(person, plan() | dict(title="Pasted"), "team browser")
     source += "\nC4 Updated condition."
 
     def update(**action):
@@ -893,6 +899,35 @@ def test_mcp_link_updates_the_browser_and_checks_authorization(tmp_path, monkeyp
     assert update(**action, operationId="saved")["run"] == other
     with pytest.raises(ValueError, match="No open"):
         update(**action, operationId="stale")
+
+
+def test_names_are_unique_until_deleted(gateway):
+    person = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+
+    def act(kind, **extra):
+        return gateway.change(person, dict(kind=kind, operationId=uuid.uuid4().hex, **extra), "MCP")
+
+    def rename(run, title):
+        r = board.lookup(gateway.view(person)["runs"], run)
+        return act("updatePlan", run=run, revision=r["revision"], title=title, reason="Clearer")
+
+    first = gateway.change(person, plan(), "MCP")
+    with pytest.raises(policy.RuleError, match="already exists"):
+        gateway.change(person, plan() | dict(title="tEST "), "MCP")
+    second = gateway.change(person, plan() | dict(title="Second"), "MCP")
+    with pytest.raises(policy.RuleError, match="already exists"):
+        rename(second, "test")
+    rename(second, "SECOND")
+    # Two pasted copies of one plan also need the experiment ID.
+    saved = board.lookup(gateway.view(person)["runs"], second)
+    update = dict(previousPlan=saved["plan"], source=SOURCE + "\nC3 New.", reason="Added")
+    with pytest.raises(policy.RuleError, match="Add run"):
+        act("updatePlan", **update)
+    assert act("updatePlan", **update, run=second) == second
+    # Deleting frees the name.
+    r = board.lookup(gateway.view(person)["runs"], first)
+    act("archive", run=first, revision=r["revision"], reason="Old")
+    assert gateway.change(person, plan(), "MCP") not in (first, second)
 
 
 LOCAL = "http://127.0.0.1:8787"
@@ -1053,6 +1088,88 @@ def test_adding_a_person_makes_their_key_on_this_computer(mine):
     other.update(public_key=public.hex(), keyid=keys.derive_keyid(public))
     act("replaceKey", **current() | dict(file=other))
     assert riley()["status"] == "Pending" and not gateway.view(me)["localKey"]
+    # With Administrator off in the dashboard, adding a person is refused and makes no key.
+    before = set(folder.iterdir())
+    off = dict(kind="upload", operationId="off", revision=0, name="Sam", title="Lead")
+    with pytest.raises(policy.RuleError, match="[Aa]dministrator"):
+        gateway.dashboard(person, off | dict(administrator=False))
+    theirs = dict(current(), kind="replaceKey", operationId="off2", administrator=False)
+    with pytest.raises(policy.RuleError, match="[Aa]dministrator"):
+        gateway.dashboard(person, theirs)
+    assert set(folder.iterdir()) == before
+    gateway.dashboard(person, off | dict(administrator=True, operationId="on"))
+    assert any(p["name"] == "Sam" for p in gateway.view(person)["people"])
     raw = gateway.board.raw()
     for file in folder.glob("*.key"):
         assert json.loads(file.read_text())["private_key"].encode() not in raw
+
+
+def test_nobody_waits_for_other_peoples_signatures(gateway):
+    people = {
+        n: gateway.access.verify(gateway.access.grant(n)[1]) for n in ("Fake CEO", "Fake CTO")
+    }
+    ceo, cto = people.values()
+
+    def promise(text, phase, *names):
+        return dict(text=text, phase=phase, names=list(names), clauses=["C1"], need="Log")
+
+    action = plan() | dict(
+        promises=[
+            promise("Approve", "approval", "Fake CTO"),
+            promise("Check together", "before", "Fake CEO", "Fake CTO"),
+            promise("Check alarm", "before", "Fake CEO"),
+            promise("Not enrolled", "before", "Pat Nobody"),
+            promise("Check door", "before", "Fake CTO"),
+        ]
+    )
+    rid = gateway.change(ceo, action, "MCP")
+
+    def run():
+        return board.lookup(gateway.view(ceo)["runs"], rid)
+
+    def do(person, kind, **extra):
+        data = dict(kind=kind, operationId=uuid.uuid4().hex, run=rid, revision=run()["revision"])
+        return gateway.change(person, data | extra, "MCP")
+
+    def packets(pid, person):
+        row = board.lookup(run()["rows"], pid)
+        return next(s for s in row["signers"] if s["name"] == person.name)["packets"]
+
+    def sign(person, pid, kind="promise"):
+        choice = dict(kind=kind, id=pid, decision="approve", payload=packets(pid, person)[kind])
+        do(person, "decide", fakeChoice=choice)
+
+    def report(person, pid):
+        do(person, "result", id=pid, outcome="fulfilled", note="Alarm rang after 2 seconds")
+
+    # One missing key holds up its own promise only.
+    asked = {p["id"] for p in run()["rows"] if p.get("promiseRequest")}
+    assert asked == {"P1", "P2", "P3", "P5"}
+    with pytest.raises(policy.RuleError, match="P3 must be signed"):
+        report(ceo, "P3")
+    # The CEO finishes everything of theirs while the CTO has done nothing.
+    for pid in ("P2", "P3"):
+        sign(ceo, pid)
+        report(ceo, pid)
+        sign(ceo, pid, "evidence")
+    assert not run()["promisesSigned"] and not run()["pre"]
+    assert not any(packets(pid, ceo) for pid in ("P2", "P3"))
+    # The CTO still signs the shared promise before its evidence.
+    assert list(packets("P2", cto)) == ["promise"]
+    with pytest.raises(policy.RuleError, match="Sign P2 yourself"):
+        do(cto, "result", id="P2", outcome="fulfilled", note="Alarm rang", reason="Again")
+    sign(cto, "P2")
+    assert list(packets("P2", cto)) == ["evidence"]
+    sign(cto, "P2", "evidence")
+    # Each person hears about their own next step.
+    assert "sign 2 promises" in run()["messages"]["Fake CTO"]
+    assert "Fake CEO" not in run()["messages"]
+    # A deletion under review holds up that promise only.
+    do(ceo, "delete", id="P5", role="Fake CTO", reason="Not needed")
+    sign(cto, "P1")
+    # The run still needs everyone.
+    do(ceo, "verifyPre")
+    assert not run()["readyCheck"] and not run()["pre"]
+    assert any(b.startswith("P4") for b in run()["blockers"])
+    with pytest.raises(policy.RuleError, match="Verify readiness"):
+        do(ceo, "beginPost", reference="Run 1", finished=board.timestamp())

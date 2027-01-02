@@ -89,6 +89,7 @@ def rehearse(page, out, port):
     page.fill("#docName", "Stop test demo")
     page.fill("#docURL", PLAN)
     page.click("#extractPlan")
+    page.locator(".import-row", has_text="Stop test demo").click()
     expect(page.locator("#nextTask")).to_contain_text("Sign 2 promises", timeout=600_000)
     rows = run()["rows"]
     assert len(rows) == 4 and sum(len(p["signers"]) for p in rows) == 5, [
@@ -116,7 +117,7 @@ def rehearse(page, out, port):
 
     claude("4")
     assert run()["promisesSigned"] and not any(p["note"] for p in run()["rows"])
-    expect(page.locator("#nextTask")).to_contain_text("Record evidence for 2 promises")
+    expect(page.locator("#nextTask")).to_contain_text("Record evidence for 1 promise")
     passed("4 Claude signed the rest, the dashboard followed")
 
     claude("5")

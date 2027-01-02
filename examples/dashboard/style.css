@@ -1547,6 +1547,10 @@ table.sortable.register th:first-child button {
   gap: 10px;
   font-weight: 700;
 }
+#admin[aria-pressed="true"] {
+  color: var(--good, #087450);
+  border-color: currentColor;
+}
 #adminMode {
   width: 17px;
   height: 17px;
@@ -2104,4 +2108,11 @@ u.hot {
 }
 .switch-people span {
   color: var(--muted);
+}
+/* The whole panel is the blue button, so the second action sits above it. */
+.workflow #seeUnsigned {
+  order: 4;
+  position: relative;
+  z-index: 2;
+  margin-top: 8px;
 }

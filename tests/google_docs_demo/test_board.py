@@ -370,7 +370,7 @@ def test_cross_experiment_and_changed_document(case):
     t.ask()
     decision = t.decision("P1")
     t.rid = t.app.execute(
-        dict(kind="document", title="Isolated test", url=LINK, demo=False), t.actor
+        dict(kind="document", title="Another test", url=LINK, demo=False), t.actor
     )
     t.do("extract")
     t.ask()
@@ -844,10 +844,17 @@ def test_directory_in_extraction_and_plan_scoped_names(case, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "actors", [["Morgan Tester"], ["external"], [], ["Morgan Tester", "Casey Named"]]
+    "actors",
+    [
+        ["Robin Unknown"],
+        ["external"],
+        [],
+        ["Robin Unknown", "Casey Named"],
+        ["Casey Named", "missing: Auditor"],
+    ],
 )
-def test_import_leaves_unnamed_signers_unassigned(case, monkeypatch, actors):
-    """Agents guess a person, or nobody, for "the Engineer". Neither may fail or assign."""
+def test_import_leaves_unknown_signers_unassigned(case, monkeypatch, actors):
+    """Someone in neither the plan nor People, or nobody. Neither may fail or assign."""
 
     def model(prompt, job, schema):
         reply = model_response(prompt, job, schema)
@@ -871,6 +878,7 @@ def test_import_leaves_unnamed_signers_unassigned(case, monkeypatch, actors):
     assert all([s["name"] for s in p["signers"]] == ["Casey Named"] for p in others)
     note = next(n for n in case.r["review"] if n.startswith("P1 has no signer."))
     assert "Morgan Tester is Engineer" in note
+    assert ("Nobody in People is Auditor." in note) == ("missing: Auditor" in actors)
     assert "P1 · assign a signer" in case.r["blockers"]
     assert not (case.r["promisesSigned"] or case.r["pre"] or case.r["post"])
     with pytest.raises(policy.RuleError, match="P1 needs approved signer keys"):
@@ -885,6 +893,35 @@ def test_import_leaves_unnamed_signers_unassigned(case, monkeypatch, actors):
     case.ask()
     case.do("decide", decisions=[case.decision(f"P{i}") for i in range(1, 4)])
     assert case.r["promisesSigned"]
+
+
+def test_import_picks_signers_by_job_title(case, monkeypatch):
+    """The plan says "the Engineer". The person in People who is one gets the promise."""
+    seen = []
+
+    def model(prompt, job, schema):
+        reply = model_response(prompt, job, schema)
+        if schema is board.DashboardProposal:
+            seen.extend(job["directory"])
+            for row in reply.promises:
+                row.actors = [case.person]
+            reply.promises[1].actors = ["Casey Named"]
+        return reply
+
+    monkeypatch.setattr(policy, "ask", model)
+    case.upload()
+    case.grant()
+    text = (
+        "C1 The Engineer approves the audit plan.\nC2 Casey Named checks the alarm."
+        "\nC3 The Engineer reports."
+    )
+    case.rid = case.app.execute(dict(kind="addPlan", title="Titles", source=text), case.actor)
+    names = [[s["name"] for s in p["signers"]] for p in case.r["rows"]]
+    assert names == [[case.person], ["Casey Named"], [case.person]]
+    # The note says who was picked and never mentions the person the plan names.
+    assert f"Picked from People: {case.person} for P1, P3. Check them." in case.r["review"][0]
+    # Real people are offered before fake ones.
+    assert seen[0]["name"] == case.person and len(seen) > 1
 
 
 def test_requests_follow_every_change_and_never_write_the_doc(case, monkeypatch):
@@ -1230,8 +1267,6 @@ def test_refresh_never_guesses_or_commits_a_moving_source(case, monkeypatch):
     t = case
     a = dict(kind="updateSource", url=LINK)
     old = t.r
-    with pytest.raises(ValueError, match="without an experiment"):
-        t.app.execute(dict(a, run=t.rid), t.actor)
     with pytest.raises(ValueError, match="No open"):
         t.app.execute(dict(a, url=LINK.replace("test-document", "other-document")), t.actor)
     versions = iter([t.doc + "\nC4 Change."] * 2 + [t.doc])
@@ -1241,9 +1276,17 @@ def test_refresh_never_guesses_or_commits_a_moving_source(case, monkeypatch):
     assert t.r == old
     monkeypatch.setattr(board, "read_plan", lambda doc: t.doc)
     t.app.execute(dict(kind="addPlan", url=LINK, title="Second"), t.actor)
-    with pytest.raises(ValueError, match="Multiple open"):
+    # One Doc can serve several experiments. Names stay unique, and an update must say which.
+    for title in ("Second", " second "):
+        with pytest.raises(ValueError, match="already exists"):
+            t.app.execute(dict(kind="addPlan", url=LINK, title=title), t.actor)
+    with pytest.raises(ValueError, match="Several open"):
         t.app.execute(a, t.actor)
     assert t.app.view()["runs"][0] == old
+    t.doc += "\nC4 Change."
+    t.app.execute(dict(a, run=t.rid), t.actor)
+    first, second = t.app.view()["runs"]
+    assert "C4" in first["sources"] and "C4" not in second["sources"]
 
 
 def test_refresh_preserves_recorded_run(case):

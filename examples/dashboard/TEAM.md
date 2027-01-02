@@ -227,7 +227,9 @@ pair locally with `uv run asexec keygen --out my-key` or the local browser
 generator. Verify the full key ID with the person independently before
 approval. Private signing keys stay on the signer's device. Approved
 administrators can explicitly **Sign for** an assignment with their own key.
-Administrator mode is always on here. Open **See what’s unsigned → All pending requests**
+**Admin: On/Off** at the top right turns Administrator on or off for you in this browser. Off,
+you can only sign for yourself. It is a safety switch, not a permission: anyone signed in can turn
+it on, and agents are not affected. With it on, open **See what’s unsigned → All pending requests**
 and choose **Sign for**.
 The signed packet binds the original request and the audit names both people.
 For stronger isolation from the web host, use the [offline signer](README.md#agent-commands).
@@ -267,9 +269,9 @@ the current state, resolve the conflict, then use a new ID.
 | Tables, source, details and status | `get_screen` with `experiments`, `archive`, `people`, `directoryHistory`, `plan`, `promises`, `evidence`, `pending`, `checks`, `drafts`, `comments`, `history`, `changes` or `activity`. Use `query`, `sort`, `descending`, `phase`, `mine`, `open_only`, `promise`, `offset` and `limit` as applicable. Sorting accepts the dashboard column keys, including `signed`, `stage`, `promiseSignatures`, `evidenceSignatures` and `profile`. |
 | Promises | `get_promise`, `add_promise`, `edit_promise`, `delete_promise`. Request deletion with a signer and reason. Use `withdrawDelete` to cancel. Signed approval moves the original to history. Editing clears the signatures and evidence of that promise only. |
 | Discussion | `comment` with `comment`, `editComment` or `deleteComment`. Use the original comment sequence and a reason for revisions. |
-| Requests | Sent automatically when every promise has a signer with an approved key and when evidence is saved. Use `request_signatures` with `request` only to ask again after a decline. `get_screen` with `screen=pending` also returns `slackMessages`, one ready note per person. An agent with Slack can send them when you ask. List pending assignments with `get_screen`, `screen=pending`, `mine=true`. Skip by leaving the item pending. |
+| Requests | Sent automatically for each promise whose signers have approved keys, and when evidence is saved. Use `request_signatures` with `request` only to ask again after a decline. `get_screen` with `screen=pending` also returns `slackMessages`, one ready note per person. An agent with Slack can send them when you ask. List pending assignments with `get_screen`, `screen=pending`, `mine=true`. Skip by leaving the item pending. |
 | Review and sign | `get_signing_packet` exports the exact payload for a promise, deletion or evidence. For one administrator approval, set `signer` to the assigned person and `cover=true`. Use `submit_signature` with signed receipts and the returned `forSigner` when covering someone. |
-| Evidence | `submit_evidence` with `result` to save or correct one item, or `report` for a whole stage. Both request the signatures. Set `entriesOnly=true` to report only some entries. `delete_evidence` removes the current evidence and signatures. Include a reason when replacing or removing. |
+| Evidence | `submit_evidence` with `result` to save or correct one item, or `report` for a whole stage. Both request the signatures. Evidence opens for each promise once one of its signers has signed it, shown as `canReport`. If you are a signer, sign it yourself first. Set `entriesOnly=true` to report only some entries. `delete_evidence` removes the current evidence and signatures. Include a reason when replacing or removing. |
 | Completion | `verify_experiment` with `verifyPre` or `verifyPost`. `record_run` with `beginPost`, a reference and an actual finish time with zone. Earlier decisions freeze at that point. |
 | People & keys | `list_people`, `manage_people` with `upload`, `approveKey`, `editPerson`, `replaceKey`, `removeKey`, `revokeKey` or `deletePerson`. The public file can be copied from the directory. Removing a person or key does not revoke their gateway credential. |
 | Audit | `get_history`, `get_activity`, `export_audit`. Use the paged tools for large histories. The full export includes directory changes and experiment events. |
@@ -319,8 +321,10 @@ the same for one more check, the promises update and new signatures are requeste
 the edit before then restores the signatures. If the Doc cannot be read or drafting fails,
 the dashboard shows the reason. Drafting is retried after ten minutes.
 
-To update at once choose **Plan → Update now**, or paste the same link in **Add plan**.
-An agent can call `manage_experiment` with this action, using a new operation ID.
+To update at once choose **Plan → Update now**. Several experiments can use one Doc, each with its
+own name. Each follows the Doc by itself.
+An agent can call `manage_experiment` with this action, using a new operation ID. If several
+experiments use the Doc, add `run` with the experiment ID.
 
 ```json
 {"action":{"kind":"updateSource","url":"https://docs.google.com/document/d/DOCUMENT_ID_HERE/edit","operationId":"refresh-1"}}

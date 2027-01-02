@@ -28,7 +28,7 @@ SHORT = """C1 Before testing, the CEO approves this plan.
 C2 Before the run, the Experiment Lead tests the emergency stop and keeps the test log.
 C3 After the run, the Safety Reviewer confirms the system stopped within 10 seconds and \
 saves the shutdown log."""
-# The plan names job titles only, like most real plans. Nobody may be assigned from a title.
+# The plan names job titles only, like most real plans. Drafting picks who holds each title.
 OWNERS = {"C1": "CEO", "C2": "Experiment Lead", "C3": "Safety Reviewer", "C4": "CEO"}
 ADDED = "\nC4 After the run, the CEO reads the shutdown log and records a decision."
 TEAM = {"Avery Test": "CEO", "Blake Test": "Experiment Lead", "Casey Test": "Safety Reviewer"}
@@ -212,11 +212,13 @@ class Flow:
         await page.screenshot(path=self.out / "import.png", full_page=True)
         saved, result = await self.check_plan(page, None if doc else plan)
         if not doc or self.args.write_doc:
-            guessed = [p["id"] for p in saved["rows"] if p["signers"]]
-            check(not guessed, f"Assigned a person from a job title: {guessed}")
-            noted = {n.split()[0] for n in saved["review"] if "has no signer" in n}
-            check(noted == {p["id"] for p in saved["rows"]}, f"Import notes cover only {noted}")
-            check(not saved["promisesSigned"], "Unassigned promises count as signed")
+            for p in saved["rows"]:
+                titles = {OWNERS[c] for c in p["clauses"]}
+                right = {n for n, title in TEAM.items() if title in titles}
+                picked = {s["name"] for s in p["signers"]}
+                check(picked == right, f"{p['id']} went to {picked}, not {right}")
+            check(any("Picked from People" in n for n in saved["review"]), "No note on the picks")
+            check(not saved["promisesSigned"], "Promises count as signed before anyone signed")
         self.ok(f"Plan imported in the browser, {result['promises']} promises in {seconds} s")
         return dict(result, seconds=seconds)
 
@@ -428,9 +430,10 @@ class Flow:
 
     async def assign(self):
         page = await self.login(self.lead)
-        rows = (await self.run())["rows"]
-        # Follow the dashboard's own next step, as a new user would.
-        await page.click("#nextTask")
+        # Drafting picks signers by title. Only a role nobody holds is left to a person.
+        rows = [p for p in (await self.run())["rows"] if not p["signers"]]
+        if rows:
+            await page.click("#nextTask")
         for p in rows:
             titles = {OWNERS[c] for c in p["clauses"]}
             names = [n for n, title in TEAM.items() if title in titles]
@@ -446,7 +449,7 @@ class Flow:
         check(all(p["signers"] for p in run["rows"]), "A promise still has no signer")
         check(not any("has no signer" in n for n in run["review"]), "Stale signer note")
         check(all(p.get("promiseRequest") for p in run["rows"]), "Signatures were not requested")
-        self.ok(f"Signers chosen for {len(rows)} promises, signatures requested automatically")
+        self.ok(f"Every promise has a signer, {len(rows)} chosen by hand. Signatures requested")
 
     async def complete(self):
         if self.args.doc and self.editable:

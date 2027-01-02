@@ -375,7 +375,7 @@ function portfolio() {
             .map((x) => x[0])
             .join("");
           return `<tr tabindex="0" data-id="${escape(r.id)}"><td><div class="flex"><div class="portrait">${escape(initials)}</div>
-        <div class="clip"><div class="name">${escape(r.title)}</div>${sub("Register v" + r.version + " · " + r.rows.length + (r.rows.length === 1 ? " promise" : " promises") + (r.imported ? " · Imported" : managed && !r.managed ? " · Archive" : r.simulationComplete ? " · Simulation verified" : r.managed ? " · " + r.notice : r.demo ? " · Simulation" : " · " + (r.practice ? "Practice · " : "") + r.id.slice(0, 8)))}</div></div></td>
+        <div class="clip"><div class="name">${escape(r.title)}</div>${sub("Register v" + r.version + " · " + r.rows.length + (r.rows.length === 1 ? " promise" : " promises") + (r.imported ? " · Imported" : managed && !r.managed ? " · Archive" : r.simulationComplete ? " · Simulation verified" : r.managed ? " · " + r.notice : r.demo ? " · Simulation" : " · " + r.id.slice(0, 8)))}</div></div></td>
         <td>${pill(["pre", "closed"].includes(stage(r)) ? "good" : "wait", status(r))}</td>
         <td>${flag(r.pre)}${r.readyCheck && r.pre ? sub(date(r.readyCheck)) : ""}</td><td>${flag(r.post, !r.finished)}</td>
         <td>${n} / ${r.rows.length}<div class="bar"><div style="width:${(100 * n) / (r.rows.length || 1)}%"></div></div></td>
@@ -505,7 +505,7 @@ function needsMySignature(row) {
     row.signers.some(
       (s) =>
         s.name === operator &&
-        (s.packets?.delete || s.packets?.promise || (active.promisesSigned && s.packets?.evidence)),
+        (s.packets?.delete || s.packets?.promise || s.packets?.evidence),
     ),
   );
 }
@@ -792,6 +792,7 @@ function detail() {
   main.querySelectorAll("[data-check], #checks").forEach((b) => (b.onclick = checks));
   if (r.managed) {
     $("nextTask").onclick = doNext;
+    if ($("seeUnsigned")) $("seeUnsigned").onclick = showUnsigned;
   }
   if ($("planInfo")) $("planInfo").onclick = () => workflowStep(0);
   if ($("previewDraft")) $("previewDraft").onclick = () => previewDraft(draft);
@@ -1107,7 +1108,7 @@ function checks() {
     `<section><h3>Ready to run</h3>${flag(r.pre)}
         <p>Sign every promise. Verify the required evidence before the run.</p>
         <p>${signed(r)} of ${allSigners(r).length} promise signatures<br>${count(before, done)} of ${before.length} evidence items verified<br>${evidenceCount(before)}</p>
-        ${tool(2, "Review promises")}${before.length && (r.imported || r.promisesSigned) ? tool(4, "Before run · Evidence") : ""}${!r.imported && r.plan ? tool(6, "Recheck readiness") : ""}</section>
+        ${tool(2, "Review promises")}${before.length ? tool(4, "Before run · Evidence") : ""}${!r.imported && r.plan ? tool(6, "Recheck readiness") : ""}</section>
         <section><h3>Fully complete</h3>${flag(r.post, !r.finished)}
         <p>Record the finish time and verify all required evidence and signatures.</p>
         <p>${count(after, done)} of ${after.length} evidence items verified<br>${evidenceCount(after)}</p>
@@ -1241,7 +1242,7 @@ function queue() {
     (p) => p.request || p.deletion || (!active.managed && requestType(p)),
   );
   const mine = rows.filter(
-    (p) => p.deletion?.role === operator || p.request?.names?.includes(operator),
+    (p) => p.deletion?.role === operator || requestFor(p)?.names?.includes(operator),
   );
   const list = (items) =>
     items
@@ -1385,12 +1386,10 @@ function inspect(p) {
   const draft = latestDraft(active)?.items.find((item) => item.id === p.id);
   const editable = (active.editable || active.imported) && !p.deletion;
   const report = active.managed
-    ? p.phase === "post"
-      ? active.canReport
-      : editable && active.promisesSigned
+    ? canRecord(p)
     : editable || (active.canReport && p.phase === "post");
   const d = p.deletion,
-    req = p.request;
+    req = active.managed ? requestFor(p) : p.request;
   const declined =
     active.managed && p.signers.some((s) => s.status === "rejected" || (s.resultAt && !s.result));
   if (req && !d && !declined && needsMySignature(p) && req.names.includes(operator)) {

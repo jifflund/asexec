@@ -63,8 +63,8 @@ No email is sent. No button launches an experiment.
 
 | Stage | Organizer | Team |
 | --- | --- | --- |
-| Review plan | **Add plan** with a name, a single-tab Google Docs link. The agent extracts promises and checks them until three consecutive reviews agree. Signatures are requested as soon as every promise has a signer with an approved key. Edit any promise that is wrong. | Check every assigned promise, including duties after the run. Sign or decline it. |
-| Before run | Check the status for missing decisions or evidence. | After all promises are signed, enter each required outcome and observation. **Save & request signatures** submits the report. The agent checks team evidence. Assigned signers review and sign. Readiness updates automatically. |
+| Review plan | **Add plan** with a name, a single-tab Google Docs link. The agent extracts promises and checks them until three consecutive reviews agree. Each promise requests its signatures as soon as its signers have approved keys. Edit any promise that is wrong. | Check every assigned promise, including duties after the run. Sign or decline it. |
+| Before run | Check the status for missing decisions or evidence. | As soon as you have signed a promise, enter its outcome and observation. You never wait for other people’s signatures on other promises. Fill in what you have and add the rest later. The run itself still waits for every signature and all evidence. **Save & request signatures** submits the report. The agent checks team evidence. Assigned signers review and sign. Readiness updates automatically. |
 | After run | Choose **Record completed run** and say in a few words which run it was and enter the UTC finish time. A run ID or results link is optional. Earlier promises and evidence are locked. | Record the remaining evidence and request signatures. Verification runs automatically. |
 
 Open an experiment. Read the status on the left and click the blue button on the right,
@@ -248,9 +248,9 @@ decisions, requests and timestamps. The workspace owner can change local files.
 Use access controls, backups and a separate append-only archive for independent
 audit retention. On the team gateway, promises follow a changed Google Doc
 [by themselves](TEAM.md#update-a-changed-plan). On this local dashboard choose **Plan →
-Update from source** before the run, or paste the same link in **Add plan**. Either way
-the promises are drafted again in place and new signatures are requested. An ambiguous
-link leaves all experiments unchanged. After recording a run,
+Update from source** before the run. The promises are drafted again in place and new
+signatures are requested. To start a separate experiment from the same Doc, use **Add plan**
+with a new name. Names must be unique. Links need not be. After recording a run,
 restore the exact original source to recheck it. A different plan needs a new run.
 
 ## Older experiments
@@ -307,9 +307,11 @@ for the current record. The row and its details use the same title. Expand
 evidence, signed decisions and outstanding requests stay in force.
 
 **People & keys** supplies the eligible signers and titles. Extraction flags
-unmatched names for enrollment or explicit reassignment. A similar job title
-is insufficient to assign a person. The promise stays unassigned, and a note names the
-people who hold that title. Choose the signer under **Next**. A missing or revoked key blocks signing.
+unmatched names for enrollment or explicit reassignment. If the plan gives only a job title,
+drafting picks the person in People who does that job, real people before fake ones, and a note
+lists every pick so you can check it. A person the plan names is never swapped for someone else.
+If nobody fits, the promise stays unassigned. Choose the signer under **Next**. A missing or
+revoked key blocks signing.
 For older fictional plans, each experiment maps legacy names to the matching
 fictional profile in promises, evidence and source excerpts. Expand **Exact
 request** or export the audit record to inspect the original data.

@@ -327,9 +327,12 @@ def check(base, url):
             assert p.evaluate("active.sources.C4") == "C4 Check revised plan."
             update.write_text("\nC4 Review once more.")
             step(0)
+            # The same link can start another experiment, so Add plan never turns into an update.
             c("#newDoc")
             fill("#docURL", "https://docs.google.com/document/d/" + doc_name + "/view#heading=h.a")
-            assert not p.is_visible("#save") and not p.is_visible("#docName")
+            assert p.is_visible("#save") and p.is_visible("#docName")
+            c("#cancel")
+            step(0)
             c("#updateSource")
             w("#openSigning")
             close()
@@ -346,6 +349,9 @@ def check(base, url):
                 run.rows = structuredClone(active.rows);
                 const row = run.rows.find(p=>p.phase==="before");
                 row.signers = [];
+                // Your own signatures come before a gap in someone else's promise.
+                actions.push(nextTask(run).label.replace(/\\d+ promises?/, "N"));
+                for (const p of run.rows) for (const s of p.signers) s.packets = {};
                 add();
                 row.signers = [{name:"No public key"}];
                 add();
@@ -361,6 +367,7 @@ def check(base, url):
                 return actions;
             }""") == [
                 "Add promise",
+                "Sign N",
                 "Assign signer",
                 "Resolve missing key",
                 "Review declined evidence",
@@ -574,8 +581,9 @@ def check(base, url):
             c("#declineOne")
             w('#panelTitle:has-text("2 of 2")')
             close()
-            next_action("Review declined promise")
-            c("#nextTask")
+            # P3 can still be signed, so that comes before the declined P2.
+            next_action("Sign 1 promise")
+            row(2)
             assert "Promise declined" in p.inner_text("dialog")
             c("#request")
             c("#requestBatch")

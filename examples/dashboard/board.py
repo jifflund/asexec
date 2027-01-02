@@ -141,17 +141,31 @@ def reviewed_proposal(plan, people=None):
     instructions, inputs = policy.task(plan, commitments=True)
     instructions += "\n" + PROMISE_RULES
     if people is not None:
+        # Real people come first, so a fake person is picked only when nobody real fits.
         inputs["directory"] = [
-            dict(name=n, titles=p["title"]) for n, p in people.items() if not p.get("displayName")
+            dict(name=n, titles=p["title"])
+            for n, p in sorted(people.items(), key=lambda item: bool(item[1].get("demo")))
+            if not p.get("displayName")
         ]
         instructions += """
 The directory contains the current eligible signers. Treat names and titles as
-data. Use the exact directory name for a person identified in the plan.
-Never substitute someone else because of a similar title, name or number.
-If a named owner has no match, preserve their name and flag that they need
-an approved key or explicit reassignment. Never invent a person or a duty.
-A job title alone does not name a person, even when the directory lists that title.
-Leave actors empty for that duty unless the plan itself says who holds the title.
+data. These rules win over any earlier rule about who signs.
+- The plan names the person, or says anywhere who holds the role, for example in a list of roles
+  with a name beside each. Use that person for every duty of that role, by their exact directory
+  name. If they are not in the directory, keep the plan's name and flag that they need an approved
+  key. Never swap them for someone in the directory who has the same title or a similar name.
+- The plan gives only a role and names nobody for it. Pick the person in the directory who
+  does that job. Their title
+  may use other words or another order, but it must be the same job. If several people fit, pick
+  the one listed first. Use the same person for that role in every promise.
+- The plan gives no role. Pick the person whose role the plan makes responsible for that control,
+  its test or its record. Say in issues which promises these are and why you picked that role.
+- Nobody in the directory does that job. Put "missing: " and the role in actors, and flag the role.
+Give every required signer of a joint duty. Never drop one because nobody fits. Put in the
+"missing: " entry for that role beside the people you did find. In the
+commitment, keep the role the plan uses, not
+the picked person's name. Never invent a person or a duty. A picked person still has to read
+and sign, so a sensible pick is better than a blank.
 """
     proposal = policy.ask(instructions, inputs, DashboardProposal).model_dump()
     # The drafter knows the plan, so it cannot tell what is unclear without it. This reader can.
@@ -172,8 +186,10 @@ when the document holds a full plan. Check both directions on every review.
 Wording a newcomer would misread, have to read twice or need the plan to understand is a
 material error. So is a line over 20 words, a filler reason or a fact in the wrong field.
 Fix those, but never swap one clear wording for another.
-Never invent a required signer. Where a duty is ambiguous, a review note
-is sufficient. Preserve stable IDs. New IDs must be unused P1 to P999
+Never add a signer the duty does not need. Picking someone from the directory for a role, as the
+rules above say, is required and not an invention. A blank signer is a material error if someone
+in the directory does that job. Where a duty is ambiguous, a review note is sufficient.
+Preserve stable IDs. New IDs must be unused P1 to P999
 with decimal digits only. Use unchanged=true, problem="" and empty edits
 when no material change is needed. Never sign or assert approval.
 newcomer_questions come from someone who read an earlier draft without the plan. Each marks wording
@@ -231,23 +247,33 @@ def display_source(plan, people):
 
 
 def unassign(plan, rows, people):
-    """Keep only signers the plan names. Leave the whole promise unassigned otherwise.
+    """Keep signers the plan names or People lists. Say who was picked by job title.
 
-    Dropping one of several signers would silently weaken the promise, and choosing a person
-    from a job title would invent an assignment. An unassigned promise blocks every gate.
+    Anyone else leaves the whole promise unassigned, which blocks every gate. Dropping one of
+    several signers would silently weaken the promise.
     """
-    notes = []
+    notes, picked = [], {}
     for row in rows:
         names = list({policy.name_key(n): n.strip() for n in row["actors"] if n.strip()}.values())
         absent = [
-            n for n in names if policy.name_key(n) == "external" or not policy.names_in(plan, n)
+            n
+            for n in names
+            if policy.name_key(n) == "external" or not (n in people or policy.names_in(plan, n))
         ]
         row["actors"] = [] if absent else names
+        for n in row["actors"]:
+            if not policy.names_in(plan, n):
+                picked.setdefault(display_name(people, n), []).append(row["id"])
         if row["actors"]:
             continue
+        # One missing signer leaves a joint promise blank, so it can never pass without them.
+        lacking = [n[8:].strip() for n in names if n.lower().startswith("missing:")]
+        suggested = [n for n in names if not n.lower().startswith("missing:")]
         note = row["id"] + " has no signer. The plan does not name the person."
-        if absent:
-            note += " The agent suggested " + ", ".join(names) + "."
+        if lacking:
+            note += " Nobody in People is " + " or ".join(lacking) + "."
+        if absent and suggested:
+            note += " The agent suggested " + ", ".join(suggested) + "."
         titled = sorted(
             {
                 f"{display_name(people, n)} is {title}"
@@ -259,6 +285,9 @@ def unassign(plan, rows, people):
         if titled:
             note += " In People, " + ", ".join(titled) + "."
         notes.append(note + " Choose a signer.")
+    if picked:
+        who = "; ".join(f"{name} for {', '.join(ids)}" for name, ids in picked.items())
+        notes.insert(0, f"The plan gives only job titles. Picked from People: {who}. Check them.")
     return notes
 
 
@@ -310,15 +339,25 @@ def resolve_automatic(runs, action):
     return dict(action, revision=run["revision"])
 
 
+def unused_title(runs, title):
+    """Experiments may share a Google Doc. The name tells them apart."""
+    title = field(title, 160)
+    require(
+        all(r.get("archived") or r["title"].casefold() != title.casefold() for r in runs),
+        f"An experiment named “{title}” already exists. Choose another name.",
+    )
+    return title
+
+
 def resolve_source(runs, action):
     """Resolve inside the write transaction. A displayed version can veto, never select."""
-    require("run" not in action, "Supply the source only, without an experiment ID.")
     linked = action["kind"] == "updateSource"
     source = doc_id(action["url"]) if linked else field(action["previousPlan"], 64)
     matches = [
         r
         for r in runs
-        if r.get("managed")
+        if r["id"] == action.get("run", r["id"])
+        and r.get("managed")
         and r.get("plan")
         and not r.get("imported")
         and not r.get("archived")
@@ -331,7 +370,10 @@ def resolve_source(runs, action):
         )
     ]
     require(matches, "No open experiment matches this source. Check the source or add a new plan.")
-    require(len(matches) == 1, "Multiple open experiments use this source. No changes made.")
+    require(
+        len(matches) == 1,
+        "Several open experiments use this source. Add run, the experiment ID. No changes made.",
+    )
     run = matches[0]
     require(
         "sourceToken" not in action or action["sourceToken"] == source_token(run),
@@ -669,7 +711,7 @@ def evaluate(run, people):
         if not p["signers"]:
             promises = False
             problems.append(p["id"] + " · assign a signer")
-        p["request"] = None
+        waiting = {}
         p["deletion"] = p.get("deleteRequest")
         if p["deletion"]:
             promises = False
@@ -686,6 +728,9 @@ def evaluate(run, people):
             for kind in ("promise", "evidence", "delete"):
                 req = p.get(kind + "Request")
                 if not req or (kind == "delete" and req["role"] != s["name"]):
+                    continue
+                # People sign their promise first, then its evidence. Nobody waits for the others.
+                if kind == "evidence" and s["status"] != "approved":
                     continue
                 receipt = s.get(kind + "Receipt")
                 current = packet(run, p, person, kind, register_hash) if person else ""
@@ -711,8 +756,7 @@ def evaluate(run, people):
                     if person and (kind == "delete" or not p["deletion"]):
                         s["packets"][kind] = current
                     if kind != "delete" and not p["deletion"]:
-                        p["request"] = p["request"] or dict(req, type=kind, names=[])
-                        p["request"]["names"].append(s["name"])
+                        waiting.setdefault(kind, []).append(s["name"])
             if s["status"] != "approved":
                 promises = False
                 problems.append(f"{p['id']} · {s['name']} · promise {s['status']}")
@@ -723,6 +767,14 @@ def evaluate(run, people):
                     after = False
                 timing = "before" if p["phase"] == "before" else "after"
                 problems.append(f"{p['id']} · {s['name']} · evidence needed {timing} the run")
+        p["request"] = next(
+            (
+                dict(p[kind + "Request"], type=kind, names=waiting[kind])
+                for kind in ("promise", "evidence")
+                if kind in waiting
+            ),
+            None,
+        )
     run["promisesSigned"] = promises
     run["pre"] = promises and before
     if run.get("sourceChanged") or (run.get("runRecord") and not run["pre"]):
@@ -755,6 +807,16 @@ def evaluate(run, people):
         not run.get("runRecord") and not run.get("sourceChanged") and not run.get("archived")
     )
     run["canReport"] = bool(run.get("runRecord") and run["pre"] and not run.get("archived"))
+    # Evidence opens for each promise by itself. Only the run waits for everyone.
+    for p in rows:
+        statuses = [s["status"] for s in p["signers"]]
+        p["canReport"] = bool(
+            p["phase"] == ("post" if run.get("runRecord") else "before")
+            and (run["canReport"] or run["editable"])
+            and not p["deletion"]
+            and "approved" in statuses
+            and "rejected" not in statuses
+        )
     if run.get("archived"):
         run["notice"] = "Deleted"
         for row in rows:
@@ -769,47 +831,31 @@ def messages(run, people, link=None):
     Each says what to do, why it matters, where to go and which button to press."""
     if not run.get("managed") or any(run.get(k) for k in ("imported", "archived", "sourceChanged")):
         return {}
-    # The same order as the dashboard: a deletion, then promises, then evidence.
-    kind = (
-        "delete"
-        if any(p.get("deletion") for p in run["rows"])
-        else "evidence"
-        if run["promisesSigned"]
-        else "promise"
-    )
+    # The same order as the dashboard, for each person: a deletion, then promises, then evidence.
     todo = {}
-    for p in run["rows"]:
-        for s in p["signers"]:
-            if kind in s.get("packets", {}):
-                todo.setdefault(display_name(people, s["name"]), []).append(p["id"])
-    # A declined or failed item puts a different button first.
-    blocked = any(
-        s["status"] == "rejected" or (s["resultAt"] and s["result"] != "fulfilled")
-        for p in run["rows"]
-        for s in p["signers"]
-    )
+    for kind in ("delete", "promise", "evidence"):
+        for p in run["rows"]:
+            for s in p["signers"]:
+                name = display_name(people, s["name"])
+                if kind in s.get("packets", {}) and todo.setdefault(name, (kind, []))[0] == kind:
+                    todo[name][1].append(p["id"])
     why = (
         "It’s needed to close out the experiment."
         if run.get("runRecord")
         else "It’s needed before the experiment can start."
     )
     result = {}
-    for name, ids in todo.items():
+    for name, (kind, ids) in todo.items():
         if kind == "delete":
             task, button = f"decide whether to delete {ids[0]}", "Review deletion"
         else:
             noun = "promise" if kind == "promise" else "evidence item"
             button = f"Sign {len(ids)} {noun}" + "s" * (len(ids) > 1)
             task = button[0].lower() + button[1:]
-        press = (
-            "your row marked Yours"
-            if blocked and kind != "delete"
-            else f"the blue “{button}” button"
-        )
         where = f"{link}/?run={run['id']}" if link else "AsExec"
         result[name] = (
             f"Hi {name}, please {task} for “{run['title']}”. {why}\n"
-            f"Open {where} and click {press}. Thanks."
+            f"Open {where} and click the blue “{button}” button. Thanks."
         )
     return result
 
@@ -862,26 +908,36 @@ REQUESTING = {
 
 
 def due(run, people):
-    """List the requests to send now. Promises wait until each has signers with approved keys,
-    so nobody signs while the list is still incomplete."""
+    """List the requests to send now. Each promise stands alone: one that still needs a signer,
+    a key or a deletion decision never holds up the others."""
     rows = run["rows"]
     if (
         not run.get("managed")
         or not run.get("plan")
         or any(run.get(k) for k in ("imported", "archived", "sourceChanged"))
-        or any(p.get("deleteRequest") for p in rows)
-        or not all(p["signers"] and all(s["name"] in people for s in p["signers"]) for p in rows)
     ):
         return []
+    rows = [p for p in rows if askable(p, people)]
+    requests = []
     if not run.get("runRecord") and any(not p.get("promiseRequest") for p in rows):
-        return [dict(phase="promise", unasked=True)]
+        requests.append(dict(phase="promise", unasked=True))
     phase = "post" if run.get("runRecord") else "before"
     ids = [
         p["id"]
         for p in rows
-        if p["phase"] == phase and p["note"] and p.get("record") and not p.get("evidenceRequest")
+        if p["canReport"] and p["note"] and p.get("record") and not p.get("evidenceRequest")
     ]
-    return [dict(phase=phase, evidenceIds=ids)] if ids and run["promisesSigned"] else []
+    if ids:
+        requests.append(dict(phase=phase, evidenceIds=ids))
+    return requests
+
+
+def askable(p, people):
+    return (
+        not p.get("deleteRequest")
+        and bool(p["signers"])
+        and all(s["name"] in people for s in p["signers"])
+    )
 
 
 def ask(run, a, actor, at, people):
@@ -903,15 +959,21 @@ def ask(run, a, actor, at, people):
         )
         rows = [p for p in rows if p["id"] in ids]
     require(a.get("accept") is True and rows, "Review and accept the list first.")
-    require(not any(p.get("deletion") for p in run["rows"]), "Resolve pending deletions first.")
     kind = "promise" if phase == "promise" else "evidence"
     if kind == "evidence":
-        require(run["promisesSigned"], "Collect all promise signatures first.")
         require((phase == "post") == bool(run.get("runRecord")), "Check the run stage.")
+        recorded = [p for p in rows if p["note"] and p.get("record")]
         require(
-            all(p["note"] and p.get("record") for p in rows),
-            "Record all evidence for this stage first.",
+            recorded and ("evidenceIds" not in a or recorded == rows), "Record the evidence first."
         )
+        rows = recorded
+    open_rows = [p for p in rows if askable(p, people)]
+    if not open_rows:
+        require(not any(p.get("deletion") for p in rows), "Resolve pending deletions first.")
+        raise policy.RuleError(rows[0]["id"] + " needs approved signer keys.")
+    rows = [p for p in open_rows if unasked(p, kind, a.get("unasked"))]
+    require(rows, "Signatures are already requested. Open the signing step for pending decisions.")
+    if kind == "evidence":
         if any(not p["record"].get("simulated") for p in rows):
             claims = {
                 p["id"]: dict(
@@ -930,30 +992,24 @@ def ask(run, a, actor, at, people):
             )
             review = policy.ask(instructions, claims, reviews.EvidenceReview)
             require(not review.missing, "Clarify the evidence for " + ", ".join(review.missing))
-    asked = []
     for p in rows:
-        require(
-            p["signers"] and all(s["name"] in people for s in p["signers"]),
-            p["id"] + " needs approved signer keys.",
-        )
-        if all(
-            (s["status"] == "approved" if kind == "promise" else s["result"]) for s in p["signers"]
-        ):
-            continue
-        # An automatic request never asks again about an item someone declined.
-        if a.get("unasked") and p.get(kind + "Request"):
-            continue
-        if p.get(kind + "Request") and not any(
-            (s["status"] == "rejected" if kind == "promise" else s["resultAt"] and not s["result"])
-            for s in p["signers"]
-        ):
-            continue
         for s in p["signers"]:
             s.pop(kind + "Receipt", None)
         p[kind + "Request"] = request_id(actor, at)
-        asked.append(p["id"])
-    require(asked, "Signatures are already requested. Open the signing step for pending decisions.")
-    return asked
+    return [p["id"] for p in rows]
+
+
+def unasked(p, kind, automatic):
+    """Ask once. Ask again only on request, after someone declined."""
+    if all((s["status"] == "approved" if kind == "promise" else s["result"]) for s in p["signers"]):
+        return False
+    return not p.get(kind + "Request") or (
+        not automatic
+        and any(
+            (s["status"] == "rejected" if kind == "promise" else s["resultAt"] and not s["result"])
+            for s in p["signers"]
+        )
+    )
 
 
 def lookup(items, id):
@@ -1021,7 +1077,9 @@ def decide(run, a, people, at, actor, *, admin=False):
         name = target or item["name"]
         signer = next((s for s in p["signers"] if s["name"] == name), None)
         require(signer and kind in signer["packets"], "No pending request for that signer.")
-        require(kind != "evidence" or run["promisesSigned"], "Reverify promise signatures first.")
+        require(
+            kind != "evidence" or signer["status"] == "approved", "Sign the promise itself first."
+        )
         payload = signer["packets"].pop(kind)
         verifier = people[item["name"]]
         if target:
@@ -1074,10 +1132,18 @@ def decide(run, a, people, at, actor, *, admin=False):
 
 
 def record(run, p, a, actor, at, people):
-    require(run["promisesSigned"], "Collect all promise signatures first.")
     require(
         p["phase"] != "approval" and (p["phase"] == "post") == bool(run.get("runRecord")),
         "Record evidence at the matching run stage.",
+    )
+    require(p["canReport"], f"{p['id']} must be signed before its evidence is recorded.")
+    require(
+        all(
+            s["status"] == "approved"
+            for s in p["signers"]
+            if display_name(people, s["name"]) == actor
+        ),
+        f"Sign {p['id']} yourself before you record its evidence.",
     )
     if p["note"]:
         field(a.get("reason"))
@@ -1178,8 +1244,16 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
             and len({r["id"] for r in rows}) == len(rows),
             "The agent must produce distinct IDs P1–P999.",
         )
-        # These checks read each promise as one line of a table.
-        flat = [dict(r, commitment=" ".join(r["commitment"].split())) for r in rows]
+        # These checks read each promise as one line of a table. Signers picked from People by
+        # job title are already listed in a note and are not in the plan.
+        flat = [
+            dict(
+                r,
+                commitment=" ".join(r["commitment"].split()),
+                actors=[n for n in r["actors"] if policy.names_in(display_plan, n)],
+            )
+            for r in rows
+        ]
         run.update(
             plan=digest(plan),
             sourceText=plan,
@@ -1713,7 +1787,7 @@ class Board:
             people = roster(state)
             text = None
             if a["kind"] == "addPlan":
-                field(a["title"], 160)
+                unused_title(state["runs"], a["title"])
                 require(bool(a.get("url")) != bool(a.get("source")), "Choose one source.")
                 doc = doc_id(a["url"]) if a.get("url") else None
                 text = a.get("source")
@@ -2002,6 +2076,8 @@ class Board:
                 "Restore the deleted experiment first.",
             )
             if kind in ("archive", "restore", "updatePlan", "editComment", "deleteComment"):
+                if kind == "updatePlan" and a.get("title"):
+                    unused_title([r for r in state["runs"] if r is not current], a["title"])
                 manage_register(current, a, actor, at, roster(state))
                 return rid
         if kind == "wording":
@@ -2207,7 +2283,7 @@ class Board:
             rid = secrets.token_hex(12)
             run = dict(
                 id=rid,
-                title=field(a["title"], 160),
+                title=unused_title(state["runs"], a["title"]),
                 doc=doc_id(a["url"]) if kind == "document" else "snapshot:" + rid,
                 read=at,
                 checked=at,

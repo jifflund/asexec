@@ -199,6 +199,7 @@ class RemoveEvidence(Change):
 class UpdateSource(Action):
     kind: Literal["updateSource"]
     url: str
+    run: str | None = None
     sourceToken: str | None = None
     redraft: bool = False
 
@@ -208,6 +209,7 @@ class UpdateSavedPlan(Action):
     previousPlan: str
     source: str
     reason: str
+    run: str | None = None
 
 
 class UpdatePlan(Change):

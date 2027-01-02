@@ -41,6 +41,17 @@ class Jobs:
             if job:
                 require(job["action"] == action, "Operation ID already used for different data.")
                 return key, job["future"]
+            if action["kind"] == "addPlan":
+                name = lambda a: str(a.get("title", "")).strip().casefold()  # noqa: E731
+                require(
+                    not any(
+                        j["action"]["kind"] == "addPlan"
+                        and not j["future"].done()
+                        and name(j["action"]) == name(action)
+                        for j in self.jobs.values()
+                    ),
+                    "An experiment with this name is being added. Choose another name.",
+                )
             future = Future()
             self.jobs[key] = dict(
                 action=action, future=future, account=account, owner=owner, began=time.time()

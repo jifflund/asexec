@@ -190,7 +190,7 @@ async function loadBoard(view) {
   if (teamGateway) {
     operator = data.authenticatedName;
     linkedDocsEnabled = !!data.linkedDocsEnabled;
-    administrator = true;
+    administrator = !localStorage.getItem(adminOff());
     keysHere = !!data.keysHere;
     localKey = !!data.localKey;
     switching = !!data.switching;
@@ -408,7 +408,7 @@ async function dispatch(action, afterSave) {
     if (["request", "report"].includes(action.kind)) {
       const task = nextTask(active);
       if (task.step === "waiting") return;
-      if (action.entriesOnly && ![3, 5, 8].includes(task.step)) return;
+      if (action.kind === "report" && ![5, 8].includes(task.step)) return;
       return decisions(
         action.phase === "promise" ? "promise" : "evidence",
         active.rows.filter((p) => action.phase === "promise" || p.phase === action.phase),
@@ -451,38 +451,6 @@ function canUpdateSource(r) {
 function canExtract(r) {
   return r.sourceType === "snapshot" && r.editable && !r.archived && !r.rows.length;
 }
-function matchDocument() {
-  const field = $("docURL");
-  if (!field) return;
-  const add = $("extractPlan") || $("save");
-  const notice = document.createElement("p");
-  (field.closest(".picker") || field).after(notice);
-  field.addEventListener("input", () => {
-    const url = field.value.trim();
-    const doc = /^https:\/\/docs\.google\.com\/document\/d\/([\w-]+)(?=[/?#]|$)/.exec(url)?.[1];
-    const matches = runs.filter((r) => doc && r.doc === doc && canUpdateSource(r));
-    const match = matches.length === 1 ? matches[0] : null;
-    notice.textContent = match
-      ? "Linked to " + match.title + ". " + updateNotice
-      : matches.length > 1
-        ? "Multiple open experiments use this source. No changes made."
-        : "";
-    notice.hidden = !matches.length;
-    $("addHelp").hidden = !!matches.length;
-    $("error").textContent = "";
-    const name = $("docName");
-    (name.closest(".picker") || name).hidden = !!matches.length;
-    drawer.querySelector('label[for="docName"]').hidden = !!matches.length;
-    add.hidden = !!matches.length;
-    if (!$("updateSource")) return setPanelKeys();
-    $("updateSource").hidden = !match;
-    $("updateSource").onclick = match
-      ? () => dispatch({ kind: "updateSource", url, sourceToken: match.sourceToken })
-      : null;
-    setPanelKeys();
-  });
-  notice.hidden = true;
-}
 const isLink = (text) => /^https?:\/\/\S+$/.test(text.trim());
 function addDocument() {
   if (teamGateway) {
@@ -495,10 +463,7 @@ function addDocument() {
         "</p>" +
         errors(),
       button("cancel", "Cancel") +
-        button("extractPlan", "Add plan", "primary") +
-        (linkedDocsEnabled
-          ? '<button id="updateSource" class="primary" hidden>Update from source</button>'
-          : ""),
+        button("extractPlan", "Add plan", "primary"),
     );
     $("cancel").onclick = () => drawer.close();
     $("extractPlan").onclick = () => {
@@ -512,7 +477,6 @@ function addDocument() {
         return fail(Error("Google Doc links are off on this gateway. Paste the plan text."));
       return startImport({ kind: "addPlan", title, ...(url ? { url } : { source }) });
     };
-    matchDocument();
     $("docName").focus();
     return;
   }
@@ -523,8 +487,7 @@ function addDocument() {
       "<p id=addHelp>AsExec drafts the promises from this Doc.</p>" +
       errors(),
     button("cancel", "Cancel") +
-      button("save", "Add plan", "primary") +
-      '<button id="updateSource" class="primary" hidden>Update from source</button>',
+      button("save", "Add plan", "primary"),
   );
   $("cancel").onclick = () => drawer.close();
   $("save").onclick = () =>
@@ -534,16 +497,11 @@ function addDocument() {
       title: $("docName").value,
     });
   choices(
-    "docName",
-    runs.map((r) => r.title),
-  );
-  choices(
     "docURL",
     runs
       .filter((r) => r.doc && r.sourceType !== "snapshot")
       .map((r) => "https://docs.google.com/document/d/" + r.doc + "/edit"),
   );
-  matchDocument();
   $("docName").focus();
 }
 function managedPromise(p) {
@@ -622,6 +580,15 @@ function quantity(n, noun) {
 
 // All roles use the same decision order. Only the server's verified packets
 // make an assignment signable. A suggestion never grants permission.
+// The core opens evidence for each promise by itself. Sign your own promise first.
+const canRecord = (p) =>
+  Boolean(p.canReport) && p.signers.every((s) => s.name !== operator || s.status === "approved");
+// What this person still has to sign on a promise, or else what it waits for.
+function requestFor(p) {
+  const packets = p.signers.find((s) => s.name === operator)?.packets;
+  const type = packets?.promise ? "promise" : packets?.evidence ? "evidence" : null;
+  return type ? { ...p[type + "Request"], type, names: [operator] } : p.request;
+}
 function nextTask(r) {
   const task = (title, hint, label, step, row, tone = "") => ({
     title,
@@ -700,30 +667,75 @@ function nextTask(r) {
       "Add promise",
       "add",
     );
-  const deletion =
-    r.rows.find((p) => p.deletion?.role === operator) || r.rows.find((p) => p.deletion);
-  if (deletion) {
-    const mine = deletion.deletion.role === operator;
-    if (deletion.signers.some((s) => s.packets?.delete))
-      return task(
-        mine
-          ? "Decide whether to delete " + deletion.id
-          : "Deletion requested for " + deletion.id,
-        mine
-          ? "Read the reason before you approve or decline."
-          : "Waiting for " + deletion.deletion.role + " to decide.",
-        "Review deletion",
-        "delete",
-        deletion,
-        mine ? "" : "waiting",
-      );
+  const deletionTask = (p, mine) =>
+    task(
+      mine ? "Decide whether to delete " + p.id : "Deletion requested for " + p.id,
+      mine
+        ? "Read the reason before you approve or decline."
+        : "Waiting for " + p.deletion.role + " to decide.",
+      "Review deletion",
+      "delete",
+      p,
+      mine ? "" : "waiting",
+    );
+  const deletions = r.rows.filter((p) => p.deletion && p.signers.some((s) => s.packets?.delete));
+  const myDeletion = deletions.find((p) => p.deletion.role === operator);
+  if (myDeletion) return deletionTask(myDeletion, true);
+  if (!r.runRecord && r.pre)
+    return r.readyCheck
+      ? task(
+          "Run the experiment",
+          "Run it outside AsExec. When it ends, come back and record it.",
+          "Record completed run",
+          7,
+        )
+      : task(
+          "Verify readiness",
+          "Check the plan, evidence and signatures before running.",
+          "Check readiness",
+          6,
+        );
+  // Your own work comes first. Nobody waits for other people until nothing is left to do.
+  const phase = r.runRecord ? "post" : "before";
+  const pending = (kind) => r.rows.flatMap((p) => p.signers.filter((s) => s.packets?.[kind]));
+  for (const kind of ["promise", "evidence"]) {
+    const promise = kind === "promise";
+    const all = pending(kind);
+    const mine = count(all, (s) => s.name === operator);
+    if (!mine) continue;
+    const others = all.length - mine;
+    return task(
+      "Review your " + quantity(mine, promise ? "promise" : "evidence item"),
+      (promise
+        ? "Sign each promise you agree to."
+        : "Check each outcome and its evidence before signing.") +
+        (others ? " " + quantity(others, "other signature") + " pending." : ""),
+      "Sign " + quantity(mine, promise ? "promise" : "evidence item"),
+      promise ? 3 : phase === "before" ? 5 : 8,
+    );
   }
+  const unrecorded = r.rows.filter((p) => !p.note && canRecord(p));
+  const recordTask = (rows) =>
+    task(
+      phases[phase] +
+        " · " +
+        quantity(rows.length, "promise") +
+        " need" +
+        (rows.length === 1 ? "s" : "") +
+        " evidence",
+      "Say what happened. AsExec then asks the signers to sign.",
+      "Record evidence for " + quantity(rows.length, "promise"),
+      phase === "before" ? 4 : 7,
+    );
+  const myEvidence = unrecorded.filter(isMine);
+  if (myEvidence.length) return recordTask(myEvidence);
   const people = new Set(
     [...directoryUsers, ...demoPeople]
       .filter((p) => ["Approved", "Demo"].includes(p.status))
       .map((p) => p.name),
   );
   for (const p of r.rows) {
+    if (p.deletion) continue;
     if (!p.signers.length)
       return task(
         "Choose a signer for " + p.id,
@@ -744,39 +756,27 @@ function nextTask(r) {
         "blocked",
       );
   }
-  if (!r.runRecord && r.pre)
-    return r.readyCheck
-      ? task(
-          "Run the experiment",
-          "Run it outside AsExec. When it ends, come back and record it.",
-          "Record completed run",
-          7,
-        )
-      : task(
-          "Verify readiness",
-          "Check the plan, evidence and signatures before running.",
-          "Check readiness",
-          6,
-        );
-  const promise = !r.promisesSigned;
-  const phase = promise ? "promise" : r.runRecord ? "post" : "before";
-  const rows = r.rows.filter((p) => promise || p.phase === phase);
-  const kind = promise ? "promise" : "evidence";
-  const declined = rows.find((p) =>
-    p.signers.some((s) => (promise ? s.status === "rejected" : s.resultAt && !s.result)),
-  );
-  if (declined)
-    return task(
-      declined.id + " · " + (promise ? "Promise" : "Evidence") + " declined",
-      "Review the decision before editing or requesting fresh signatures.",
-      promise ? "Review declined promise" : "Review declined evidence",
-      "declined",
-      declined,
-      "failed",
+  for (const promise of [true, false]) {
+    const declined = r.rows.find((p) =>
+      p.signers.some((s) => (promise ? s.status === "rejected" : s.resultAt && !s.result)),
     );
-  const failed =
-    !promise &&
-    rows.find((p) => p.note && p.outcome !== "fulfilled" && p.signers.every((s) => s.result));
+    if (declined)
+      return task(
+        declined.id + " · " + (promise ? "Promise" : "Evidence") + " declined",
+        "Review the decision before editing or requesting fresh signatures.",
+        promise ? "Review declined promise" : "Review declined evidence",
+        "declined",
+        declined,
+        "failed",
+      );
+  }
+  const failed = r.rows.find(
+    (p) =>
+      p.phase === phase &&
+      p.note &&
+      p.outcome !== "fulfilled" &&
+      p.signers.every((s) => s.result),
+  );
   if (failed)
     return task(
       failed.id + " · Evidence did not pass",
@@ -786,48 +786,22 @@ function nextTask(r) {
       failed,
       "failed",
     );
-  const pending = rows.flatMap((p) => p.signers.filter((s) => s.packets?.[kind]));
-  const mine = count(pending, (s) => s.name === operator);
-  if (mine) {
-    const others = pending.length - mine;
+  if (unrecorded.length) return recordTask(unrecorded);
+  const waiting = [...pending("promise"), ...pending("evidence")];
+  if (waiting.length)
     return task(
-      "Review your " + quantity(mine, promise ? "promise" : "evidence item"),
-      (promise
-          ? "Sign each promise you agree to."
-          : "Check each outcome and its evidence before signing.") +
-        (others ? " " + quantity(others, "other signature") + " pending." : ""),
-      "Sign " + quantity(mine, promise ? "promise" : "evidence item"),
-      promise ? 3 : phase === "before" ? 5 : 8,
-    );
-  }
-  if (!promise && rows.some((p) => !p.note)) {
-    const missing = count(rows, (p) => !p.note);
-    return task(
-      phases[phase] +
-        " · " +
-        quantity(missing, "promise") +
-        " need" +
-        (missing === 1 ? "s" : "") +
-        " evidence",
-      "Say what happened. AsExec then asks the signers to sign.",
-      "Record evidence for " + quantity(missing, "promise"),
-      phase === "before" ? 4 : 7,
-    );
-  }
-  if (pending.length) {
-    return task(
-      "Waiting for " + nameList(pending.map((s) => s.name)),
+      "Waiting for " + nameList(waiting.map((s) => s.name)),
       "To speed it up, ask them to open AsExec and sign.",
       "See what’s unsigned",
       "waiting",
       null,
       "waiting",
     );
-  }
-  if (promise) {
+  if (deletions.length) return deletionTask(deletions[0], false);
+  if (!r.promisesSigned) {
     const changed = r.version > 1 || r.rows.some((p) => p.edited);
     return task(
-      changed ? "Review the revised promises" : "Check " + quantity(rows.length, "promise"),
+      changed ? "Review the revised promises" : "Check " + quantity(r.rows.length, "promise"),
       "These signatures have not been requested yet.",
       changed ? "Review changes" : "Review promises",
       2,
@@ -882,7 +856,7 @@ function experimentStatus(r, next) {
           : r.post
             ? ["passed", "All done", "The run ended and everything is signed"]
             : r.simulationComplete
-              ? ["later", "Practice done", "Simulated evidence only. No experiment ran"]
+              ? ["later", "Simulation done", "Simulated evidence only. No experiment ran"]
               : r.imported
                 ? ["later", "Saved record", "Imported from an earlier register"]
                 : ended
@@ -916,6 +890,13 @@ function experimentStatus(r, next) {
     "</span></button>"
   );
 }
+const othersUnsigned = (r) =>
+  r?.managed &&
+  r.rows.some((p) => p.signers.some((s) => s.packets?.promise || s.packets?.evidence));
+function showUnsigned() {
+  const promises = active.rows.some((p) => p.signers.some((s) => s.packets?.promise));
+  decisions(promises ? "promise" : "evidence", active.rows);
+}
 function workflowBar(next) {
   const act = next.tone !== "waiting" && next.step !== "checks";
   // The button already says it all for signing and recording evidence.
@@ -943,6 +924,10 @@ function workflowBar(next) {
     "</span>" +
     (act ? '<span aria-hidden="true">→</span>' : "") +
     "</button>" +
+    // Signing for others stays one click away while you still have work of your own.
+    (act && ![3, 5, 8].includes(next.step) && othersUnsigned(active)
+      ? button("seeUnsigned", "See what’s unsigned", "secondary")
+      : "") +
     "</section>"
   );
 }
@@ -953,7 +938,7 @@ function doNext() {
     case "restore":
       return managePlan("restore");
     case "waiting":
-      return decisions(active.promisesSigned ? "evidence" : "promise", active.rows);
+      return showUnsigned();
     case "checks":
       return checks();
     case "add":
@@ -1069,6 +1054,7 @@ function workflowStep(i) {
       $("updateSource").onclick = () =>
         dispatch({
           kind: "updateSource",
+          run: r.id,
           url: "https://docs.google.com/document/d/" + r.doc + "/edit",
           sourceToken: r.sourceToken,
         });
@@ -1083,7 +1069,7 @@ function workflowStep(i) {
     if (r.plan && !canExtract(r)) return reviewBatch("promise");
     panel(
       "Extract promises",
-      "<p>Read the plan, propose one duty per deadline and flag unclear assignments. Signatures are requested once every promise has a signer with an approved key.</p>" +
+      "<p>Read the plan, propose one duty per deadline and flag unclear assignments. Signatures are requested for each promise that has a signer with an approved key.</p>" +
         errors(),
       button("extract", "Extract promises", "primary"),
     );
@@ -1098,14 +1084,10 @@ function workflowStep(i) {
       r.rows.filter((p) => p.phase === phase),
     );
   if (i === 4 || i === 7) {
-    if (!r.promisesSigned || (i === 7 && !r.readyCheck && !r.runRecord)) {
+    if (i === 7 && !r.readyCheck && !r.runRecord) {
       panel(
         "Complete earlier steps",
-        "<p>" +
-          (!r.promisesSigned
-            ? "Sign all promises and resolve pending deletions first."
-            : "Verify readiness first.") +
-          "</p>",
+        "<p>Verify readiness first.</p>",
         button("goChecks", "Check details"),
       );
       $("goChecks").onclick = checks;
@@ -1150,23 +1132,32 @@ function workflowStep(i) {
 function reviewBatch(phase) {
   const promise = phase === "promise",
     rows = active.rows.filter((p) => promise || p.phase === phase);
-  const gaps = promise ? 0 : rows.filter((p) => !p.note).length;
+  const open = (p) => !promise && !p.note && canRecord(p);
+  // What you can record now comes first, yours before others'.
+  if (!promise && !active.imported) {
+    const rank = (p) => (open(p) ? (isMine(p) ? 0 : 1) : 2);
+    rows.sort((a, b) => rank(a) - rank(b));
+  }
+  const missing = promise ? 0 : count(rows, (p) => !p.note);
+  const gaps = count(rows, open);
   const notes = promise ? [active.agentSummary, ...active.review].filter(Boolean) : [];
   const next = nextTask(active);
-  const blocked = ["key", "assign", "delete"].includes(next.step);
+  const blocked = promise && ["key", "assign", "delete"].includes(next.step);
   const pending = rows.some((p) => p.request?.type === (promise ? "promise" : "evidence"));
   const due = rows.some(
     (p) =>
       !p.deletion &&
+      p.signers.length &&
       (promise
         ? !approved(p) && (!p.promiseRequest || p.signers.some((s) => s.status === "rejected"))
-        : !p.evidenceRequest || p.signers.some((s) => s.resultAt && !s.result)),
+        : open(p) ||
+          (p.note &&
+            p.canReport &&
+            (!p.evidenceRequest || p.signers.some((s) => s.resultAt && !s.result)))),
   );
   const editable = promise
     ? active.editable
-    : phase === "before"
-      ? active.editable && active.promisesSigned
-      : active.canReport;
+    : rows.some((p) => p.canReport);
   panel(
     promise ? "Review promises" : phases[phase] + " · Evidence",
     "<section><h3>" +
@@ -1175,7 +1166,7 @@ function reviewBatch(phase) {
         ? rows.length === 1
           ? " promise"
           : " promises"
-        : (rows.length === 1 ? " evidence item · " : " evidence items · ") + gaps + " missing") +
+        : (rows.length === 1 ? " evidence item · " : " evidence items · ") + missing + " missing") +
       "</h3>" +
       (promise && active.agentReview
         ? sub("Agent review · " + active.agentReview.passes + " passes · last three unchanged")
@@ -1189,7 +1180,7 @@ function reviewBatch(phase) {
           : editable && due
             ? promise
               ? "<p>Edit a promise to change it, or request the missing signatures again.</p></section>"
-              : "<p>Saving requests the evidence signatures.</p></section>"
+              : "<p>Fill in what you have now. You can add the rest later. Saving requests the signatures.</p></section>"
             : "</section>") +
       rows
         .map(
@@ -1198,7 +1189,9 @@ function reviewBatch(phase) {
  <p class="sub">${escape(p.signers.map((s) => personLabel(s.name, p)).join(", "))}</p>
  ${promise ? "" : "<p>" + escape(p.note ? p.outcome + " · " + p.note : "Missing") + "</p>"}
  ${
-   !promise && editable && !p.note
+   !promise && !active.imported && !p.note && !open(p)
+     ? sub(p.deletion ? "Waiting for the deletion decision." : "Opens when its promise is signed.")
+     : open(p)
      ? options("outcome" + p.id, "Outcome", [
          ["", "Choose outcome"],
          ["fulfilled", "Fulfilled"],
@@ -1208,7 +1201,7 @@ function reviewBatch(phase) {
        ]) + area("note" + p.id, "Observation and evidence", "", 2)
      : ""
  }
- <button data-open="${p.id}">${promise || !editable ? "Review" : "Record evidence"}</button></section>`,
+ <button data-open="${p.id}">${promise || !canRecord(p) ? "Review" : "Record evidence"}</button></section>`,
         )
         .join("") +
       errors(),
@@ -1237,21 +1230,24 @@ function reviewBatch(phase) {
     (b) =>
       (b.onclick = () => {
         const p = rows.find((p) => p.id === b.dataset.open);
-        if (promise || !editable) inspect(p);
+        if (promise || !canRecord(p)) inspect(p);
         else resultForm(p);
       }),
   );
   if ($("requestBatch"))
     $("requestBatch").onclick = () => {
       if (gaps) {
-        const entries = rows
-          .filter((p) => !p.note)
+        const all = rows
+          .filter(open)
           .map((p) => ({
             id: p.id,
             outcome: $("outcome" + p.id).value,
             note: $("note" + p.id).value,
           }));
-        const missing = entries.find((e) => !e.note.trim() || !e.outcome);
+        const entries = all.filter((e) => e.note.trim() || e.outcome);
+        const missing = entries.length
+          ? entries.find((e) => !e.note.trim() || !e.outcome)
+          : all[0];
         if (missing) {
           $("error").textContent = "Choose an outcome and add evidence for " + missing.id + ".";
           $(missing.outcome ? "note" + missing.id : "outcome" + missing.id).focus();
@@ -1653,6 +1649,10 @@ function decisions(kind, rows, session, cover, fromRow = false) {
   if ($("turnOnAdmin"))
     $("turnOnAdmin").onclick = async () => {
       const ids = rows.map((p) => p.id);
+      if (teamGateway) {
+        setAdmin(true);
+        return decisions(kind, rows);
+      }
       if (await switchOperator(operator, true))
         decisions(kind, active.rows.filter((p) => ids.includes(p.id)));
     };
@@ -2148,7 +2148,25 @@ const actingAs = () => {
     (title && !operator.endsWith(title) ? " · " + title : "")
   );
 };
+// Administrator is on by default. Each browser remembers the choice for each person.
+const adminOff = () => "asexec-admin-off:" + operator;
+function setAdmin(on) {
+  if (on) localStorage.removeItem(adminOff());
+  else localStorage.setItem(adminOff(), "1");
+  administrator = on;
+  noteInteraction("Turned Administrator " + (on ? "on" : "off"));
+  showOperator();
+  if (showingPeople()) showPeople(directoryUsers);
+}
 function showOperator() {
+  const admin = $("admin");
+  admin.hidden = !teamGateway;
+  admin.textContent = "Admin: " + (administrator ? "On" : "Off");
+  admin.setAttribute("aria-pressed", administrator);
+  admin.title = administrator
+    ? "You can sign for others and add people. Click to turn off."
+    : "You can only sign for yourself. Click to turn on.";
+  admin.onclick = () => busy || setAdmin(!administrator);
   const who = $("who");
   who.hidden = $("activity").hidden = !managed;
   if (!managed) return;
@@ -2177,7 +2195,7 @@ async function switchPerson() {
   const { people } = await api(null, "/switch");
   panel(
     "Switch person",
-    "<p>Practice only. What you do next is recorded under the name you pick.</p>" +
+    "<p>Pick who you want to be. You can switch back any time.</p>" +
       '<div class="switch-people">' +
       people
         .map((name) => {

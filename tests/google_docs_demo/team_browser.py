@@ -516,20 +516,43 @@ async def check(root, command, url, account):
         source.write_text(text + "\nC4 Updated from the browser.")
         await page.click("#home")
         await page.click("#newDoc")
+        # A used name is refused at once. The same link with a new name is a new experiment.
         await page.fill("#docURL", LINK + "?tab=t.0")
-        assert not await page.is_visible("#docName")
-        await page.keyboard.press("Control+Enter")
+        await page.fill("#docName", "linked plan")
+        await page.click("#extractPlan")
+        await page.locator("#error", has_text="already exists").wait_for()
+        await page.fill("#docName", "Same Doc again")
+        await page.click("#extractPlan")
         await page.wait_for_selector("#openSigning")
         await page.click("#close")
-        assert await page.evaluate("active.id") == linked
-        saved = await call("get_experiment", run=linked)
+        again = await page.evaluate("active.id")
+        assert again != linked
+        saved = await call("get_experiment", run=again)
         assert saved["sources"]["C4"] == "C4 Updated from the browser."
-        assert saved["version"] == 3
+        assert (await call("get_experiment", run=linked))["version"] == 2
+        # Admin off hides signing for others and is refused by the server too.
+        assert await page.inner_text("#admin") == "Admin: On"
+        await page.click("#admin")
+        assert await page.inner_text("#admin") == "Admin: Off"
+        await page.reload()
+        await page.wait_for_selector("#nextTask")
+        assert await page.inner_text("#admin") == "Admin: Off"
+        await page.click("#people")
+        assert not await page.locator("#enroll").count()
+        refused = await page.evaluate(
+            "api({operator, administrator, operationId: crypto.randomUUID(), kind: 'upload',"
+            " name: 'No Admin', title: 'Lead', revision: 0}, '/board').catch((e) => e.message)"
+        )
+        assert "Administrator" in refused, refused
+        await page.click("#admin")
+        await page.locator("#enroll").wait_for()
         await own_key(root, browser, url, command, call)
         # Switch to a fake person and back without a code, then sign out.
         me = (await page.inner_text("#who")).split(" · ")[0]
         for name in ("Fake CTO", me):
             await page.click("#who")
+            await page.wait_for_selector(".switch-people")
+            assert "practice" not in (await page.inner_text("body")).lower()
             async with page.expect_navigation():
                 await page.click(f'[data-person="{name}"]')
             await page.wait_for_selector("#nextTask, #home")
