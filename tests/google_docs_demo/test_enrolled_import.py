@@ -410,3 +410,21 @@ def test_no_partial_save_if_checks_never_converge(register, monkeypatch):
         import_plan(register)
     assert not register.view()["runs"]
     assert next(calls) == 48
+
+
+def test_number_in_reviewed_order_after_an_editor_reuses_a_gap():
+    draft = dict(
+        promises=[
+            dict(id="draft-promise-1", commitment="See draft-promise-10."),
+            dict(id="draft-promise-10", commitment="Compare to draft-promise-2."),
+            dict(id="draft-promise-2", commitment="Use the plan's P3."),
+        ],
+        issues=["Draft-promise-2 follows draft-promise-10."],
+    )
+    result = board.numbered(draft)
+    assert result["promises"] == [
+        dict(id="P1", commitment="See P2."),
+        dict(id="P2", commitment="Compare to P3."),
+        dict(id="P3", commitment="Use the plan's P3."),
+    ]
+    assert result["issues"] == ["P3 follows P2."]

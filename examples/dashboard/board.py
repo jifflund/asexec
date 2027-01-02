@@ -462,8 +462,10 @@ def numbered(proposal):
     new = dict.fromkeys(
         re.findall(r"[Dd]raft-promise-\d+", json.dumps(proposal)), "a merged promise"
     )
-    ids = [p["id"] for p in proposal["promises"]]
-    for n, i in enumerate(sorted(ids, key=lambda i: int(i.removeprefix("draft-promise-"))), 1):
+    # A reviewer can append a row using a lower, previously unused draft ID.
+    # Number in the same order the signer will see and remap references together.
+    for n, row in enumerate(proposal["promises"], 1):
+        i = row["id"]
         new[i] = new[i.capitalize()] = f"P{n}"
     return drafts.display(proposal, new)
 
