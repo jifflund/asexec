@@ -384,14 +384,18 @@ def test_cross_experiment_and_changed_document(case):
 
 
 def test_agent_review_streak_restarts(monkeypatch):
-    attempts = []
+    from itertools import count
+    from threading import Barrier
+
+    calls, three = count(1), Barrier(3, timeout=10)
 
     def inspect(prompt, job, schema):
         verdict = model_response(prompt, job, schema)
         if schema is not board.DashboardRevision:
             return verdict
-        attempts.append(job)
-        if len(attempts) == 3:
+        call = next(calls)
+        three.wait()  # Three reviewers read the same text at once.
+        if call == 3:
             verdict.unchanged = False
             verdict.summary = "Review alarm location."
         return verdict
@@ -399,7 +403,9 @@ def test_agent_review_streak_restarts(monkeypatch):
     monkeypatch.setattr(policy, "ask", inspect)
     result, receipt = board.reviewed_proposal("C1 Morgan Tester")
     assert result["summary"] == "Review alarm location."
-    assert receipt["passes"] == 6 and receipt["changes"] == [3]
+    # One of the first three asked for a change, so three more had to read the new text.
+    (changed,) = receipt["changes"]
+    assert changed <= 3 and receipt["passes"] == changed + 3 and next(calls) == 7
     assert receipt["output"] == policy.digest(result)
 
 

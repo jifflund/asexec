@@ -143,7 +143,7 @@ class Gateway:
         """Add or change a person. Their key is made and kept on this computer.
 
         A key made here needs no separate check of its ID, so the person can sign at once."""
-        kind = data["kind"]
+        kind, made = data["kind"], None
         if not admin:
             # Checked before a key is made, so a refusal leaves no file behind.
             people = self.board.view(person.account)["people"]
@@ -164,12 +164,19 @@ class Gateway:
             path = self.keys / f"{slug.strip('-') or 'person'}-{mark}.key"
             if not path.exists():
                 keys.save(keys.generate()[0], str(path))
+                made = path
             data = dict(data, file=json.loads(Path(f"{path}.pub").read_text()))
             if kind == "upload":
                 data.update(enroll=True, revision=0)
-        result = self.board.execute(
-            data, person.account, admin=admin, channel=channel, via=person.via
-        )
+        try:
+            result = self.board.execute(
+                data, person.account, admin=admin, channel=channel, via=person.via
+            )
+        except RuleError:
+            if made:  # Refused, so nobody can ever use this key.
+                made.unlink()
+                Path(f"{made}.pub").unlink()
+            raise
         keyid = data["file"]["keyid"] if data.get("file") else data.get("keyid")
         people = self.board.view(person.account)["people"]
         added = next((p for p in people if p["keyid"] == keyid and p["status"] == "Pending"), None)

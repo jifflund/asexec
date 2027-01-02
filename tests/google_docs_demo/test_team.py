@@ -1089,6 +1089,12 @@ def test_adding_a_person_makes_their_key_on_this_computer(mine):
     # A retry changes nothing and makes no second key.
     gateway.tool(person, "manage_people", dict(action=added))
     assert riley() == first and list(folder.glob("riley*.key")) == secrets
+    # A used name is refused with the reason, and leaves no key behind.
+    before = set(folder.iterdir())
+    for name in ("Riley O'Neil", "riley o'neil"):
+        with pytest.raises(ValueError, match="Name already registered"):
+            act("upload", revision=0, name=name, title="Lead")
+    assert set(folder.iterdir()) == before
     # The person signs with no key file, and a new title or key needs no extra step.
     me = gateway.access.verify(gateway.access.grant("Riley O'Neil")[1])
     assert gateway.view(me)["localKey"]

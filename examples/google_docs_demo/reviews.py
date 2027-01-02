@@ -1,6 +1,7 @@
 """Review one frozen step at a time. Never run a side effect as a review pass."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from typing import Literal
 
@@ -167,31 +168,42 @@ def checked(work, step, build):
     return result
 
 
-def _loop(work, step, candidate, review):
-    streak = 0
+def _loop(work, step, candidate, review, *, together=1):
+    """Stop after three clean reviews in a row of exactly the same output.
+
+    Reviewers never see each other's answers, so several can read the same output at once."""
+    streak = attempt = 0
     changes = []
-    for attempt in range(1, 51):
+    while attempt < 50:
         before = digest(candidate)
-        revised, clean = review(candidate)
-        changed = before != digest(revised)
-        history.note(
-            "review",
-            step=step,
-            attempt=attempt,
-            changed=changed,
-            clean=clean,
-            output=digest(revised),
-        )
-        if changed:
-            changes.append(attempt)
-            candidate = deepcopy(revised)
-        if changed or not clean:
-            streak = 0
-            continue
-        streak += 1
-        if streak == 3:
-            receipt = dict(step=step, passes=attempt, changes=changes, output=digest(candidate))
-            with (work / "reviews.jsonl").open("a") as f:
-                f.write(json.dumps(receipt) + "\n")
-            return candidate
+        if together > 1:
+            with ThreadPoolExecutor(together) as pool:
+                verdicts = list(pool.map(lambda _: review(deepcopy(candidate)), range(together)))
+        else:
+            verdicts = [review(candidate)]
+        for revised, clean in verdicts:
+            attempt += 1
+            changed = before != digest(revised)
+            history.note(
+                "review",
+                step=step,
+                attempt=attempt,
+                changed=changed,
+                clean=clean,
+                output=digest(revised),
+            )
+            if changed:
+                changes.append(attempt)
+                candidate = deepcopy(revised)
+            if changed or not clean:
+                streak = 0
+                if changed:
+                    break  # The other answers are about the old output.
+                continue
+            streak += 1
+            if streak == 3:
+                receipt = dict(step=step, passes=attempt, changes=changes, output=digest(candidate))
+                with (work / "reviews.jsonl").open("a") as f:
+                    f.write(json.dumps(receipt) + "\n")
+                return candidate
     raise ReviewFailed(f"{step} did not stabilize in 50 reviews. No output for this step.")

@@ -204,7 +204,7 @@ plain, an unanswered question needs no further change.""",
         return revised, verdict.unchanged and not verdict.problem.strip()
 
     with tempfile.TemporaryDirectory() as tmp:
-        result = reviews._loop(Path(tmp), "proposal", proposal, review)
+        result = reviews._loop(Path(tmp), "proposal", proposal, review, together=3)
         receipt = json.loads((Path(tmp) / "reviews.jsonl").read_text())
     for row in result["promises"]:
         row["commitment"] = worded(row)
@@ -494,6 +494,7 @@ def identity(a, state, current=None):
 
 def public(action, actor, at, state):
     previous = next((p for p in profiles(state, actor) if p["mine"]), None)
+    require(not (action.get("enroll") and previous), "Name already registered.")
     name, title = identity(action, state, previous)
     require(not previous or previous["name"] == name, "Keep the registered name when rotating.")
     revision = previous["revision"] if previous else 0
