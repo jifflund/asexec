@@ -168,6 +168,12 @@ def test_all_findings_reach_one_editor_then_three_independent_checks(register, m
     calls = count()
 
     def model(prompt, job, schema):
+        if schema is board.Questions:
+            assert board.TIMING_RULES not in prompt
+        else:
+            assert "even if work never restarts" in prompt
+            assert "before each" in prompt and "subsequent start" in prompt
+            assert "separate the prerequisite from the later record" in prompt
         if schema is board.Questions and job["promises"][0]["why"] == "Corrected reason 0.":
             return schema(questions=[])
         if schema is board.Inspection:

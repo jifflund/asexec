@@ -47,7 +47,7 @@ Use exactly one value for applies.
 - Before launch means a prerequisite with a result due before the run.
   Include any requirement to repeat the check before each run.
 - After run covers actions during or after the run, including conditional stops,
-  incident reports and restart conditions. State exactly when to act. A report
+  incident reports and actions when work is interrupted. State when to act. A report
   due later never postpones a prerequisite. Separate those two promises.
 
 Before returning, check both directions. Every duty must be covered exactly
