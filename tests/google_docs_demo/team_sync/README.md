@@ -13,6 +13,9 @@ run all tests and compare the results. To assign tests individually, copy
 [Agent 3 for independent signing](AGENT_PROMPTS.md#agent-3).
 [Agent 4](AGENT_PROMPTS.md#agent-4) checks setup and importing with the real launcher and model.
 
+The [full test](FULL_TEST.md) takes three real Google Docs through every step, both ways, until
+three rounds in a row find nothing wrong.
+
 ## Choose the active harness
 
 There is no default. Use the client running your session. In Codex run
