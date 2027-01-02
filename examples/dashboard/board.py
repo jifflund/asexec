@@ -1279,10 +1279,11 @@ def record(run, p, a, actor, at, people):
         fake or not (person.get("displayName") or fictional_name(actor)),
         "Only active fake people can record simulated evidence.",
     )
-    marked = re.search(r"\bsimulat(?:ed|ion|ions)\b", note, re.I)
+    # Only a label. A real test can use simulated users, and the evidence review reads the rest.
+    marked = re.match(r"\W*(?:SIMULATED\b|(?i:simulated)\s*[·:—–-])", note)
     require(
         fake or not (a.get("simulated") or marked),
-        "Only active fake people can record simulated evidence.",
+        "This note is marked as simulated. Only active fake people can record simulated evidence.",
     )
     prefix = "SIMULATED · "
     if fake:

@@ -843,10 +843,14 @@ def test_only_active_fake_can_supply_simulated_evidence(case):
     fields = dict(id="P2", note="Alarm raised in 3 seconds", outcome="fulfilled")
     with pytest.raises(ValueError, match="Only active fake"):
         t.do("result", **fields, simulated=True)
-    with pytest.raises(ValueError, match="Only active fake"):
-        t.do("report", phase="before", accept=True, entries=[dict(fields, note="Simulated alarm")])
+    for note in ("Simulated: alarm in 3 seconds", "SIMULATED EVIDENCE ONLY — alarm raised"):
+        with pytest.raises(ValueError, match="Only active fake"):
+            t.do("report", phase="before", accept=True, entries=[dict(fields, note=note)])
+    # A real test can use simulated users, and a plan can ask for a simulated request.
+    t.do("result", **fields | dict(note="Simulated users raised the alarm in 3 seconds"))
+    assert not t.r["rows"][1]["record"]["simulated"]
     person = t.app.view()["demoPeople"][0]
-    t.do("result", operator=person["name"], **fields)
+    t.do("result", operator=person["name"], **fields, reason="Practice")
     t.ask("before")
     p = t.r["rows"][1]
     assert p["note"].startswith("SIMULATED · ") and p["record"]["simulated"]
