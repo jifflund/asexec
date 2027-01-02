@@ -318,7 +318,7 @@ Read all of it, not a sample.
 - Count the actions this test took. Every one has its entry, including the refused ones.
 - The short history an agent reads says who, what, when, from where and why, with the old and new
   text. One page is short enough to read at once.
-- Ask Claude over MCP, in plain words, who changed one promise, when and why, and who added its
+- Ask the selected assistant over MCP, in plain words, who changed one promise, when and why, and who added its
   evidence. Every name, time and reason in the answer matches the database.
 - Every signature verifies with the signer's public key.
 
@@ -391,8 +391,17 @@ three Google Docs", and paste the links. Do not commit the links.
 
 The agent must:
 
-- Start a private copy with `ASEXEC_HOME`, `ASEXEC_KEYS` and `ASEXEC_PORT` set to new values and
-  `bash scripts/claude.sh init`, then `start`. Stop it at the end.
+- Select the active harness explicitly. In Codex set `HARNESS=codex`. In Claude Code set
+  `HARNESS=claude`. There is no default or fallback. If the selected client is unavailable
+  or unknown, report BLOCKED. Use the same client for drafting, independent review, evidence
+  review and plain-language checks.
+- Export a fresh, unused `ASEXEC_HOME` path, `ASEXEC_KEYS="$ASEXEC_HOME/people"`, an unused
+  `ASEXEC_PORT` and `ASEXEC_REVIEWER="$HARNESS"` for each round. Stop the server at the end.
+  - In Codex, run `bash scripts/practice.sh start` in the background. It initializes the
+    database on first start. Run `bash scripts/practice.sh codex` with the same environment
+    for the assistant checks. Restart with the same home and port during that round.
+  - In Claude Code, run `bash scripts/claude.sh init`, then `bash scripts/claude.sh start`
+    and use the matching client for the assistant checks.
 - Click the real buttons and call the real MCP tools. It may write throwaway helpers to do so. The
   helpers check this page. They do not replace it.
 - Look at screenshots of every screen with its own eyes, wide and phone width. Checks on data miss
@@ -402,7 +411,7 @@ The agent must:
 ## Limits
 
 - MCP steps use the real protocol and each person's own code. They follow this script, so they do
-  not show whether an assistant understands a plain request. Every run asks Claude one such
+  not show whether an assistant understands a plain request. Every run asks the selected assistant one such
   question, who changed what, and the mixed run also asks "what do I need to do next?". Both
   answers are checked. The `DEMO` test covers more.
 - The Docs are never edited here. `IMPORT --write-doc` tests a Doc that changes.

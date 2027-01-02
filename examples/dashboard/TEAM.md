@@ -200,6 +200,25 @@ or someone whose key you made on this computer. History shows who really signed 
 own computer. A shared gateway holds no signing keys, so there each person still picks their
 key file when they sign. The file is read in their browser and is not uploaded.
 
+### Decide who may use the gateway
+
+Treat an MCP grant as administrator access to this register. A person with the bearer
+token can act as the account until the token or grant expires or you revoke the grant.
+A browser sign-in code also works as an MCP bearer token. `--agent` blocks browser sign-in
+but still permits MCP changes. Signing a decision separately requires the appropriate
+signing key. The browser's Admin switch has no effect on MCP.
+
+For a team that should only query the register, keep this gateway private. Give readers
+a separate service that exposes only the approved queries and records. Enforce this on
+the server for every tool call, including direct requests. A client tool list cannot
+enforce permissions. Deny unlisted tools, exports and writes. Keep the upstream
+credential on the server. If the read service uses a single service account, log the
+individual caller in that service as well.
+
+Require team membership at the private access proxy and at the identity provider.
+Use named accounts, phishing-resistant MFA and short-lived tokens for this resource.
+Keep practice mode on a single computer. Never forward its port to the team.
+
 ### Invite the team
 
 For each person, use their registered signing name. Issue a distinct code
@@ -235,6 +254,19 @@ it on, and agents are not affected. Off, you also change only your own name, tit
 and choose **Sign for**.
 The signed packet binds the original request and the audit names both people.
 For stronger isolation from the web host, use the [offline signer](README.md#agent-commands).
+
+### Remove access when someone leaves
+
+Removing someone from **People & keys** changes signing eligibility. Their access
+grants remain active. Revoking a signing key also leaves login credentials active.
+
+1. Remove the user from the identity provider group and private network access.
+2. Run `asexec_team members` and find every account ID issued to the person and their
+   agents. Run `asexec_team revoke ACCOUNT_ID` for each, including OAuth grants.
+3. Check `asexec_team events` and verify that the next request with each former
+   credential receives HTTP 401. Revocation also ends the associated browser sessions.
+4. Handle the signing profile separately. Revoke a signing key if it may be compromised.
+   Key revocation invalidates its signatures even on completed runs.
 
 ### Optional OAuth for agents
 

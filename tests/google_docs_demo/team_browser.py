@@ -196,8 +196,9 @@ async def signer_left(page, call):
         ) as reply:
             await page.click("#approveOne")
         assert (await reply.value).ok
-        if await page.evaluate("drawer.open"):
-            await page.click("#close")
+        # The response can arrive before dispatch finishes rendering. Each decision here
+        # is the last in its queue, so the application must close the drawer itself.
+        await page.locator("dialog[open]").wait_for(state="hidden")
 
     run, left = None, "Fake Partner Representative"
     promises = [
