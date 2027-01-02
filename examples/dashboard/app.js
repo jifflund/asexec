@@ -1161,8 +1161,8 @@ const options = (id, title, pairs, selected) =>
   `<select id="${id}">${pairs.map(([k, v]) => `<option value="${escape(k)}" ${k === selected ? "selected" : ""}>${escape(v)}</option>`).join("")}</select>`;
 const jsonBlock = (title, v) =>
   `<details><summary>${escape(title)}</summary><pre>${escape(JSON.stringify(v, null, 2))}</pre></details>`;
-const when = (title, person, at) =>
-  `<p class="sub">${escape(title)} · ${escape(person && [...demoPeople, ...directoryUsers].some((p) => p.name === displayActor(person)) ? personLabel(displayActor(person)) : displayActor(person) || "Unknown")} · ${escape(person === "Unknown (batch)" ? date(at) + " UTC" : stamp(at))}</p>`;
+const when = (title, person, at, source = "") =>
+  `<p class="sub">${escape(title)} · ${escape(person && [...demoPeople, ...directoryUsers].some((p) => p.name === displayActor(person)) ? personLabel(displayActor(person)) : displayActor(person) || "Unknown")}${escape(source)} · ${escape(person === "Unknown (batch)" ? date(at) + " UTC" : stamp(at))}</p>`;
 function record(p) {
   const req = p.evidenceRequest || p.fulfillmentRequest;
   if (!req && !p.record && !p.note && !p.outcome && !p.signers.some((s) => s.result || s.resultAt))
@@ -1316,7 +1316,14 @@ function recordDetails(p) {
           "<p>" +
           escape(displayText(e.reason)) +
           "</p>" +
-          (e.editedAt ? when("Edited", e.editedBy, e.editedAt) : ""),
+          (e.editedAt ? when("Edited", e.editedBy, e.editedAt) : "") +
+          (teamGateway && !active.archived
+            ? '<div class="actions"><button data-comment-edit="' +
+              e.seq +
+              '">Edit comment</button><button data-comment-delete="' +
+              e.seq +
+              '">Delete comment</button></div>'
+            : ""),
       )
       .join(
         "",
@@ -1336,6 +1343,34 @@ function bindRecord(p, resume) {
         "Save comment",
         () => ({ kind: "comment", note: $("note").value }),
       );
+  const comment = (seq) => active.currentComments.find((e) => e.seq === Number(seq));
+  for (const b of drawer.querySelectorAll("[data-comment-edit]"))
+    b.onclick = () => {
+      const e = comment(b.dataset.commentEdit);
+      form(
+        p,
+        "Edit comment on " + p.id,
+        area("note", "Comment", e.reason) + area("reason", "Why is it changing?"),
+        "Save comment",
+        () => ({
+          kind: "editComment",
+          commentSeq: e.seq,
+          note: $("note").value,
+          reason: $("reason").value,
+        }),
+      );
+    };
+  for (const b of drawer.querySelectorAll("[data-comment-delete]"))
+    b.onclick = () => {
+      const e = comment(b.dataset.commentDelete);
+      form(
+        p,
+        "Delete comment on " + p.id,
+        "<p>" + escape(displayText(e.reason)) + "</p><p>History keeps it.</p>" + area("reason", "Reason"),
+        "Delete comment",
+        () => ({ kind: "deleteComment", commentSeq: e.seq, reason: $("reason").value }),
+      );
+    };
   const edit = (open) => () => {
     open(p);
     if (resume) $("back").onclick = resume;
@@ -1419,7 +1454,13 @@ function inspect(p) {
             ? "Promise declined"
             : "Evidence declined") +
           "</p>"
-        : "") + (p.note ? "<h3>Evidence</h3><p>" + escape(describe(p.note)) + "</p>" : ""),
+        : "") +
+        (p.note
+          ? "<h3>Evidence</h3><p>" +
+            escape(describe(p.note)) +
+            "</p>" +
+            (p.record ? when("Added by", p.record.actor, p.record.at) : "")
+          : ""),
     ) +
       pending +
       extra +

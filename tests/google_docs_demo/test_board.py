@@ -1145,7 +1145,7 @@ def test_fake_administrator_deletion_and_migration(case):
         forSigner="Fake CEO",
         fakeChoice=choice,
     )
-    with pytest.raises(ValueError, match="tick Act as Administrator, click Apply"):
+    with pytest.raises(ValueError, match="Turn on Administrator at the top right"):
         t.app.execute(action, "owner")
 
     def submit(**extra):

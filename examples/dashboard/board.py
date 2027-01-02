@@ -807,14 +807,14 @@ def evaluate(run, people):
         not run.get("runRecord") and not run.get("sourceChanged") and not run.get("archived")
     )
     run["canReport"] = bool(run.get("runRecord") and run["pre"] and not run.get("archived"))
-    # Evidence opens for each promise by itself. Only the run waits for everyone.
+    # Anyone can add evidence to any promise at its time, signed or not. Each signer still signs
+    # the promise before its evidence. Only the run waits for everyone.
     for p in rows:
         statuses = [s["status"] for s in p["signers"]]
         p["canReport"] = bool(
             p["phase"] == ("post" if run.get("runRecord") else "before")
             and (run["canReport"] or run["editable"])
-            and not p["deletion"]
-            and "approved" in statuses
+            and askable(p, people)
             and "rejected" not in statuses
         )
     if run.get("archived"):
@@ -1037,8 +1037,7 @@ def remember(run, p, reason, at, new=None):
 def need_admin(admin, name):
     require(
         admin,
-        f"Turn on Administrator mode to sign for {name}. Click your name at the top right, "
-        "tick Act as Administrator, click Apply, then choose Sign for again.",
+        f"Turn on Administrator at the top right to sign for {name}, then choose Sign for again.",
     )
 
 
@@ -1136,7 +1135,10 @@ def record(run, p, a, actor, at, people):
         p["phase"] != "approval" and (p["phase"] == "post") == bool(run.get("runRecord")),
         "Record evidence at the matching run stage.",
     )
-    require(p["canReport"], f"{p['id']} must be signed before its evidence is recorded.")
+    require(
+        p["canReport"],
+        f"{p['id']} needs a signer with a key and no open decline or deletion before evidence.",
+    )
     require(
         all(
             s["status"] == "approved"
@@ -1824,6 +1826,7 @@ class Board:
         profile_owner=None,
         channel="CLI",
         owner_session=False,
+        via=None,
     ):
         """Keep the account from the trusted transport separate from the operator's claim."""
         account = actor
@@ -1852,7 +1855,7 @@ class Board:
                 actor = field(a.get("operator"), 100)
                 require(actor.isprintable(), "Enter your name on one line.")
                 identity = (
-                    "authenticated"
+                    (f"switched from {via}" if via else "authenticated")
                     if channel in ("MCP", "team browser")
                     else "automatic"
                     if channel == "automatic"

@@ -1019,8 +1019,23 @@ def test_practice_can_switch_person_without_a_code(mine):
         def switch(name, **extra):
             return c.post("/switch", headers=browser | extra, json={"name": name}).status_code
 
+        # Riley's key is made on this computer. Kai's is on their own.
+        for name, file in (("Riley", None), ("Kai", keys.generate()[1])):
+            action = dict(kind="upload", operationId=name, revision=0, name=name, title="Lead")
+            if file:
+                kid = keys.derive_keyid(file)
+                action["file"] = dict(alg="ed25519", version=1, keyid=kid, public_key=file.hex())
+                action["enroll"] = True
+            gateway.change(person, action, "MCP")
         names = c.get("/switch").json()["people"]
-        assert names[0] == "Morgan" and "Fake CEO" in names and "Real Colleague" not in names
+        assert names[:2] == ["Morgan", "Riley"] and "Kai" not in names and switch("Kai") == 409
+        assert switch("Riley") == 200 and now() == "Riley"
+        note = dict(kind="activity", operationId="look", operator="Riley", description="Looked")
+        assert c.post("/board", headers=browser, json=note).status_code == 200
+        last = json.loads(gateway.board.raw())["activity"][-1]
+        assert last["actor"] == "Riley" and last["identitySource"] == "switched from Morgan"
+        assert switch("Morgan") == 200
+        assert "Fake CEO" in names and "Real Colleague" not in names
         assert switch("Real Colleague") == 409 and switch("Nobody") == 409
         assert switch("Fake CEO", origin="https://other.example") == 403
         assert now() == "Morgan"
@@ -1145,8 +1160,16 @@ def test_nobody_waits_for_other_peoples_signatures(gateway):
     # One missing key holds up its own promise only.
     asked = {p["id"] for p in run()["rows"] if p.get("promiseRequest")}
     assert asked == {"P1", "P2", "P3", "P5"}
-    with pytest.raises(policy.RuleError, match="P3 must be signed"):
+    # Anyone can add evidence to any promise, before its owner has signed. Their name is on it.
+    # Your own promise comes first. A promise nobody can sign waits for a signer.
+    report(ceo, "P5")
+    row = board.lookup(run()["rows"], "P5")
+    assert row["record"]["actor"] == ceo.name and not row["signers"][0]["result"]
+    assert list(packets("P5", cto)) == ["promise"]
+    with pytest.raises(policy.RuleError, match="Sign P3 yourself"):
         report(ceo, "P3")
+    with pytest.raises(policy.RuleError, match="P4 needs a signer"):
+        report(ceo, "P4")
     # The CEO finishes everything of theirs while the CTO has done nothing.
     for pid in ("P2", "P3"):
         sign(ceo, pid)

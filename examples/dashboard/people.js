@@ -327,6 +327,15 @@ function publicIdentityFields() {
     runs.filter((r) => r.managed).flatMap((r) => allSigners(r).map((s) => s.name)),
   );
 }
+const peopleActions = {
+  upload: "Added",
+  approveKey: "Key approved",
+  editPerson: "Edited",
+  replaceKey: "Key replaced",
+  revokeKey: "Key revoked",
+  removeKey: "Key revoked",
+  deletePerson: "Deleted",
+};
 function directoryHistory() {
   panel(
     "People history",
@@ -339,7 +348,19 @@ function directoryHistory() {
           " · " +
           escape(e.status === "Demo" ? "Fake" : e.status) +
           "</h3>" +
-          when(e.action, e.actor, e.at) +
+          when(
+            (peopleActions[e.action] || e.action) + " by",
+            e.actor,
+            e.at,
+            (e.identitySource ? " (" + e.identitySource + ")" : "") + channelLabel(e),
+          ) +
+          (e.action === "editPerson" && e.change
+            ? "<p>Was " +
+              escape(e.change.before.name + " · " + e.change.before.title) +
+              ". Now " +
+              escape(e.name + " · " + e.title) +
+              ".</p>"
+            : "") +
           jsonBlock("Full record", e) +
           "</section>",
       )

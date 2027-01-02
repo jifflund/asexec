@@ -583,6 +583,14 @@ function quantity(n, noun) {
 // The core opens evidence for each promise by itself. Sign your own promise first.
 const canRecord = (p) =>
   Boolean(p.canReport) && p.signers.every((s) => s.name !== operator || s.status === "approved");
+const evidenceBlocked = (p) =>
+  p.deletion
+    ? "Waiting for the deletion decision."
+    : p.signers.some((s) => s.status === "rejected")
+      ? "Declined. Edit the promise first."
+      : p.canReport
+        ? "Sign this promise yourself first."
+        : "Choose a signer with a key first.";
 // What this person still has to sign on a promise, or else what it waits for.
 function requestFor(p) {
   const packets = p.signers.find((s) => s.name === operator)?.packets;
@@ -786,7 +794,13 @@ function nextTask(r) {
       failed,
       "failed",
     );
-  if (unrecorded.length) return recordTask(unrecorded);
+  // Other people's evidence is never your duty, but you may add what you have.
+  if (unrecorded.length)
+    return {
+      ...recordTask(unrecorded),
+      hint: "These are other people’s. Add what you have and your name is recorded.",
+      optional: true,
+    };
   const waiting = [...pending("promise"), ...pending("evidence")];
   if (waiting.length)
     return task(
@@ -909,7 +923,9 @@ function workflowBar(next) {
       ? "Nothing for you to do"
       : next.label === "Record completed run"
         ? "Run it, then click"
-        : "Do this now") +
+        : next.optional
+          ? "You can also do this"
+          : "Do this now") +
     "</span>" +
     '<div id="nextReason">' +
     guidance(plain ? { ...next, title: "" } : next) +
@@ -1190,7 +1206,7 @@ function reviewBatch(phase) {
  ${promise ? "" : "<p>" + escape(p.note ? p.outcome + " · " + p.note : "Missing") + "</p>"}
  ${
    !promise && !active.imported && !p.note && !open(p)
-     ? sub(p.deletion ? "Waiting for the deletion decision." : "Opens when its promise is signed.")
+     ? sub(evidenceBlocked(p))
      : open(p)
      ? options("outcome" + p.id, "Outcome", [
          ["", "Choose outcome"],
@@ -1505,6 +1521,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
                 "</strong> · " +
                 escape(describe(d.note)) +
                 "</p>" +
+                when("Added by", d.record?.actor, d.record?.at) +
                 (d.runRecord ? sub(d.runRecord.reference) : "")
             : "",
           (cover
@@ -2309,6 +2326,11 @@ async function switchOperator(name, elevated) {
     busy = false;
   }
 }
+// Say where a change came from, next to who made it.
+const channelLabel = (e) =>
+  ({ "team browser": " · in the dashboard", MCP: " · over MCP", CLI: " · command line" })[
+    e.channel
+  ] || "";
 function activityLabel(e, r = active) {
   const name = displayActor(e.actor, r) || "Unknown";
   return (
@@ -2316,6 +2338,7 @@ function activityLabel(e, r = active) {
     name +
     (e.administrator ? " · Administrator" : "") +
     (e.identitySource ? " (" + e.identitySource + ")" : "") +
+    channelLabel(e) +
     (e.verifiedSigner ? " · signature verified for " + displayActor(e.verifiedSigner, r) : "")
   );
 }

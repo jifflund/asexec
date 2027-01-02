@@ -167,7 +167,9 @@ class Gateway:
             data = dict(data, file=json.loads(Path(f"{path}.pub").read_text()))
             if kind == "upload":
                 data.update(enroll=True, revision=0)
-        result = self.board.execute(data, person.account, admin=admin, channel=channel)
+        result = self.board.execute(
+            data, person.account, admin=admin, channel=channel, via=person.via
+        )
         keyid = data["file"]["keyid"] if data.get("file") else data.get("keyid")
         people = self.board.view(person.account)["people"]
         added = next((p for p in people if p["keyid"] == keyid and p["status"] == "Pending"), None)
@@ -179,7 +181,7 @@ class Gateway:
                 operator=person.name,
                 confirmedId=keyid,
             )
-            self.board.execute(ready, person.account, admin=True, channel=channel)
+            self.board.execute(ready, person.account, admin=True, channel=channel, via=person.via)
         return result
 
     def sign_here(self, person, action, channel):
@@ -252,7 +254,9 @@ class Gateway:
             data = self.sign_here(person, data, channel)
         if self.keys and data["kind"] in ("upload", "replaceKey", "editPerson"):
             return self.set_up_person(person, data, channel, admin)
-        return self.board.execute(data, person.account, admin=admin, channel=channel)
+        return self.board.execute(
+            data, person.account, admin=admin, channel=channel, via=person.via
+        )
 
     def dashboard(self, person, action):
         if action is None:
@@ -595,18 +599,25 @@ class Gateway:
                 return JSONResponse({"people": []}, headers=self.headers)
             home = await to_thread.run_sync(self.access.home, session)
             view = await to_thread.run_sync(self.board.view, person.account)
+            # A fake person's code never opens a real person. Keys elsewhere stay elsewhere.
             fakes = [p["name"] for p in view["demoPeople"]]
+            here = [
+                p["name"]
+                for p in view["people"]
+                if p["status"] == "Approved" and self.key_file(p["keyid"])
+            ]
+            allowed = fakes if not home or home.name in fakes else here + fakes
             if request.method == "GET":
-                names = list(dict.fromkeys([home.name, *fakes])) if home else fakes
+                names = list(dict.fromkeys([home.name, *allowed])) if home else allowed
                 return JSONResponse({"people": names}, headers=self.headers)
             if request.headers.get("x-asexec") != "dashboard":
                 return Response(status_code=403)
             try:
                 name = (await request.json())["name"]
-                await to_thread.run_sync(self.access.switch, session, name, fakes)
+                await to_thread.run_sync(self.access.switch, session, name, allowed)
             except (ValueError, KeyError, TypeError):
                 return JSONResponse(
-                    {"error": "Choose yourself or a fake person."}, 409, headers=self.headers
+                    {"error": "Choose someone from the list."}, 409, headers=self.headers
                 )
             note = dict(
                 kind="activity",
@@ -616,7 +627,9 @@ class Gateway:
                 + (f" · signed in as {home.name}" if home.name != person.name else ""),
             )
             await to_thread.run_sync(
-                lambda: self.board.execute(note, person.account, admin=True, channel="team browser")
+                lambda: self.board.execute(
+                    note, person.account, admin=True, channel="team browser", via=person.via
+                )
             )
             return JSONResponse({}, headers=self.headers)
 

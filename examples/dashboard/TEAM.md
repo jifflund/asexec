@@ -192,8 +192,9 @@ signing key in a private folder (`~/.asexec/people` for Claude Code) and they ca
 The key never reaches the browser, the register or an agent. Only that person's own click in
 the dashboard uses it. An agent cannot sign with it. Back this folder up like a password.
 
-**To act as someone else in practice**, click your name at the top right and pick a fake person.
-Each switch is recorded. Real people cannot be picked.
+**To act as someone else in practice**, click your name at the top right and pick a fake person,
+or someone whose key you made on this computer. History shows who really signed in, for example
+"John Smith (switched from Alex Morgan)". Signing in with a fake person's code never opens a real one.
 
 **In a real team** nobody switches. Each person signs in with their own access code on their
 own computer. A shared gateway holds no signing keys, so there each person still picks their

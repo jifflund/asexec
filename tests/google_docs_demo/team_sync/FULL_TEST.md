@@ -323,17 +323,18 @@ skip a failing check, loosen it, or wait longer to make it pass without knowing 
 
 ## Run it
 
-Put the three links in a private file, one per line. Do not commit it. Sign in to Claude Code and
-to Codex with Google Drive first. Codex reads the Docs.
+An agent runs this page from top to bottom. It is not a command. Say: "Run FULL_TEST.md with these
+three Google Docs", and paste the links. Do not commit the links.
 
-```bash
-bash tests/google_docs_demo/team_sync/run.sh FULL --harness claude --docs PRIVATE_FILE
-```
+The agent must:
 
-This runs three rounds and stops at the first failure. Add `--round 2` for one round. Results,
-screenshots, each drafted promise and the second agent's review are saved in a private folder
-whose name is printed. Read `promises.md` there for step 4. The test does not pass until a person
-or agent has read it.
+- Start a private copy with `ASEXEC_HOME`, `ASEXEC_KEYS` and `ASEXEC_PORT` set to new values and
+  `bash scripts/claude.sh init`, then `start`. Stop it at the end.
+- Click the real buttons and call the real MCP tools. It may write throwaway helpers to do so. The
+  helpers check this page. They do not replace it.
+- Look at screenshots of every screen with its own eyes, wide and phone width. Checks on data miss
+  a hidden button, cut-off text or a confusing sentence.
+- Keep a list of every fault, its cause and its fix, including faults in the test.
 
 ## Limits
 

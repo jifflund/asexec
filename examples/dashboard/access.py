@@ -23,6 +23,7 @@ def fingerprint(token):
 class Principal:
     account: str
     name: str
+    via: str | None = None  # Who signed in, when this browser acts as someone else.
 
 
 def https(url, *, local=False):
@@ -172,7 +173,10 @@ class Access:
             return None
         with self.db() as db:
             row = db.execute(sql, (now, *args)).fetchone()
-        return Principal(*row) if row else None
+        home = self.home(token) if row and cookie else None
+        return (
+            Principal(*row, home.name if home and home.account != row[0] else None) if row else None
+        )
 
     def login(self, token):
         person = self.verify(token) if token.startswith("ax_") else None
@@ -203,11 +207,11 @@ class Access:
             row = db.execute(sql, (now, fingerprint(session), now)).fetchone()
         return Principal(*row) if row else None
 
-    def switch(self, session, name, fictional):
-        """Act as a fictional person, or return to your own account. Never as anyone else real."""
+    def switch(self, session, name, allowed):
+        """Act as one of the allowed people, or return to your own account."""
         home = self.home(session)
-        if not home or (name != home.name and name not in fictional):
-            raise ValueError("Choose yourself or a fake person.")
+        if not home or (name != home.name and name not in allowed):
+            raise ValueError("Choose someone from the list.")
         now = int(time.time())
         account = home.account
         if name != home.name:
