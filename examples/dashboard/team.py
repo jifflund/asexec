@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import time
 import uuid
 from collections import OrderedDict, deque
@@ -28,10 +29,10 @@ from examples.google_docs_demo.policy import RuleError, require
 
 from . import storage
 from .__main__ import page
-from .access import Access, https, issue
+from .access import Access, AgentCode, https, issue
 from .actions import SCHEMAS
-from .background import ANSWER_SECONDS, SLOW, DocWatcher, Jobs
-from .board import Board, doc_id, lookup, same_request
+from .background import ANSWER_SECONDS, RETRY_SECONDS, SLOW, DocWatcher, Jobs
+from .board import Board, doc_id, fictional_name, lookup, same_request
 from .screens import Screen, brief_event, brief_run, screen, signing_packet
 from .sign import sign
 
@@ -39,7 +40,7 @@ MAX_BODY = 180000
 ACTIONS = frozenset(
     """snapshot addPlan updateSource document extract revise add edit comment delete withdrawDelete
 request publish report result decide verifyPre beginPost verifyPost upload approveKey
-revokeKey editPerson replaceKey removeKey deletePerson deleteEvidence updatePlan archive
+editPerson replaceKey removeKey deletePerson deleteEvidence updatePlan archive
 restore editComment deleteComment""".split()
 )
 
@@ -58,6 +59,16 @@ Keep your signing key on your device.</p><form action="/login" method="post">
 <label>Access code<input type=password name=token required autofocus
 autocomplete=current-password maxlength=100></label>
 <button>Sign in ↵</button></form></main></html>"""
+
+
+def sign_in(problem, run=""):
+    """The sign-in page again, with the reason and the experiment the link pointed at."""
+    kept = f'<input type=hidden name=run value="{run}">' if run else ""
+    page = LOGIN.replace("<form", f"<p role=alert>{problem}</p><form")
+    return page.replace("<label>", kept + "<label>")
+
+
+PEOPLE_KINDS = ("upload", "approveKey", "editPerson", "replaceKey", "removeKey", "deletePerson")
 
 
 class Gateway:
@@ -93,7 +104,8 @@ class Gateway:
         self.board.link = origin
         self.cookie = "__Host-asexec" if self.secure else "asexec_session"
         self.attempts = {}
-        self.jobs = Jobs()
+        self.jobs = Jobs(self.access, self.board)
+        self.stopping = lambda: False
         self.watcher = DocWatcher(self.board)
         self.html = page(hosted=True, team=True)
         script = self.html.split(b"<script>", 1)[1].split(b"</script>", 1)[0]
@@ -111,9 +123,13 @@ class Gateway:
 
     def view(self, person, *, committed=False):
         view = self.board.view(person.account, committed=committed)
+        imports = self.jobs.imports(person.account)
+        if {x["run"] for x in imports if "run" in x} - {r["id"] for r in view["runs"]}:
+            # One finished since the register was read. Its experiment must come along.
+            view = self.board.view(person.account)
         view["authenticatedName"] = person.name
         view["linkedDocsEnabled"] = self.docs is None or bool(self.docs)
-        view["imports"] = self.jobs.imports(person.account)
+        view["imports"] = imports
         view["keysHere"] = bool(self.keys)
         view["localKey"] = bool(self.local_key(person, view["people"]))
         view["switching"] = self.switching
@@ -144,14 +160,6 @@ class Gateway:
 
         A key made here needs no separate check of its ID, so the person can sign at once."""
         kind, made = data["kind"], None
-        if not admin:
-            # Checked before a key is made, so a refusal leaves no file behind.
-            people = self.board.view(person.account)["people"]
-            mine = [p["keyid"] for p in people if p["name"] == person.name]
-            require(
-                kind != "upload" and data.get("keyid") in mine,
-                "Administrator is off. Turn on Admin to add or change other people.",
-            )
         if kind != "editPerson" and not data.get("file"):
             fakes = self.board.view(person.account)["demoPeople"]
             require(
@@ -215,14 +223,41 @@ class Gateway:
                 self.signed.popitem(last=False)
         return dict(action, decisions=[self.signed[key]])
 
-    def start(self, person, action, channel):
+    def resume(self):
+        """Continue the imports that a restart cut short, as the person who started them."""
+        for job in self.jobs.cut:
+            person = self.access.person(job["owner"], job["via"])
+            # The clock goes on after a quick restart. After a long break it starts again.
+            began = job["began"] if time.time() - job["began"] < RETRY_SECONDS else None
+            if person:
+                try:
+                    self.start(person, job["action"], job["channel"], began)
+                except RuleError:
+                    pass  # It stays in the list as failed, with a button to try again.
+
+    def wait(self, future):
+        """Wait for a slow action, but not longer than a client does or while stopping."""
+        end = time.monotonic() + ANSWER_SECONDS
+        while True:
+            left = end - time.monotonic()
+            try:
+                return future.result(timeout=max(0, min(left, 0.5)))
+            except TimeoutError:
+                if future.done() or left <= 0 or self.stopping():
+                    raise
+
+    def start(self, person, action, channel, began=None):
         """Run a slow action in the background. Repeating its operation ID joins it."""
         require(
             isinstance(action.get("operationId"), str) and action["operationId"],
             "Use one operation ID per action.",
         )
         work = lambda: self.change(person, action, channel)  # noqa: E731
-        return self.jobs.start(person.account + channel, action, work, person.account)
+        try:
+            return self.jobs.start(person, channel, action, work, began)
+        except RuleError as exc:
+            self.board.refused(action, person, channel, exc)
+            raise
 
     def job(self, person, key):
         future = self.jobs.find(person.account + "team browser", key)
@@ -233,8 +268,11 @@ class Gateway:
     def change(self, person, action, channel):
         try:
             return self._change(person, action, channel)
-        except Exception:
+        except Exception as exc:
             self.access.record("rejected action via " + channel, person.account)
+            if isinstance(action, dict) and action.get("kind") in ACTIONS:
+                # The board logs what it refuses itself. This is for what never got there.
+                self.board.refused(action, person, channel, exc)
             raise
 
     def _change(self, person, action, channel):
@@ -248,7 +286,13 @@ class Gateway:
             isinstance(action.get("operationId"), str) and action["operationId"],
             "Use one operation ID per action.",
         )
-        require(action.get("operator", person.name) == person.name, "Use your own identity.")
+        require(
+            action.get("operator", person.name) == person.name,
+            f"This browser now acts as {person.name}. You switched in another window. "
+            "Reload this page."
+            if channel == "team browser"
+            else "Use your own identity.",
+        )
         linked = action["kind"] in ("document", "updateSource") or (
             action["kind"] == "addPlan" and action.get("url")
         )
@@ -258,17 +302,51 @@ class Gateway:
                 self.docs is None or doc in self.docs,
                 "Use a saved plan or authorize this Doc on the host.",
             )
+        if action["kind"] in ("snapshot", "document", "updatePlan", "restore"):
+            runs = self.board.view(person.account)["runs"]
+            title = action.get("title") or next(
+                (r["title"] for r in runs if r["id"] == action.get("run")), None
+            )
+            require(
+                not self.jobs.busy(title),
+                f"An experiment named “{title}” is being added. Choose another name.",
+            )
         # The session determines both identity and authority. Never accept either from JSON.
         data = dict(action, operator=person.name)
         # Everyone here may act as Administrator. In the dashboard a person can turn it off.
         admin = data.pop("administrator", True) is not False or channel != "team browser"
         if data["kind"] == "decide" and "localChoice" in data:
             data = self.sign_here(person, data, channel)
-        if self.keys and data["kind"] in ("upload", "replaceKey", "editPerson"):
-            return self.set_up_person(person, data, channel, admin)
+        if data["kind"] in PEOPLE_KINDS:
+            return self.change_people(person, data, channel, admin)
         return self.board.execute(
             data, person.account, admin=admin, channel=channel, via=person.via
         )
+
+    def change_people(self, person, data, channel, admin):
+        kind, people = data["kind"], self.board.view(person.account)["people"]
+        # Checked before a key is made, so a refusal leaves no file behind.
+        mine = [p["keyid"] for p in people if p["name"] == person.name and p["status"] != "Revoked"]
+        require(
+            admin
+            or (kind == "upload" and not self.keys)
+            or (kind in ("editPerson", "replaceKey") and data.get("keyid") in mine),
+            "Administrator is off. Turn on Admin to add or change other people.",
+        )
+        known = people + self.board.view(person.account)["demoPeople"]
+        was = next((p for p in known if p["keyid"] == data.get("keyid")), None)
+        if self.keys and kind in ("upload", "replaceKey", "editPerson"):
+            result = self.set_up_person(person, data, channel, admin)
+        else:
+            result = self.board.execute(
+                data, person.account, admin=admin, channel=channel, via=person.via
+            )
+        if was and kind == "editPerson":
+            view = self.board.view(person.account)
+            now = [p for p in view["people"] + view["demoPeople"] if p["keyid"] == was["keyid"]]
+            if now and now[0]["name"] != was["name"]:
+                self.access.rename(was["name"], now[0]["name"])
+        return result
 
     def dashboard(self, person, action):
         if action is None:
@@ -379,7 +457,7 @@ class Gateway:
             if slow:
                 future = self.start(person, action, "MCP")[1]
                 try:
-                    rid = future.result(timeout=ANSWER_SECONDS)
+                    rid = self.wait(future)
                 except TimeoutError:
                     if future.done():
                         raise
@@ -587,22 +665,22 @@ class Gateway:
             body = await request.body()
             if len(body) > 512:
                 return Response(status_code=413)
-            token = parse_qs(body.decode("utf8", "replace")).get("token", [""])[0]
-            session = await to_thread.run_sync(self.access.login, token)
+            form = parse_qs(body.decode("utf8", "replace"))
+            token = form.get("token", [""])[0].strip()
+            # Return to the experiment a shared link pointed at. Never redirect anywhere else.
+            shared = urlsplit(request.headers.get("referer", "")).query
+            run = (form.get("run") or parse_qs(shared).get("run", [""]))[0]
+            run = run if re.fullmatch(r"[\w-]{1,64}", run, re.ASCII) else ""
+            problem = "Access code invalid or expired."
+            try:
+                session = await to_thread.run_sync(self.access.login, token)
+            except AgentCode as exc:
+                session, problem = None, str(exc)
             if not session:
                 request.state.attempts.append(time.monotonic())
                 await to_thread.run_sync(self.access.record, "invalid login")
-                return HTMLResponse(
-                    LOGIN.replace(
-                        "<form", "<p role=alert>Access code invalid or expired.</p><form"
-                    ),
-                    401,
-                    headers=self.headers,
-                )
-            # Return to the experiment a shared link pointed at. Never redirect anywhere else.
-            shared = urlsplit(request.headers.get("referer", "")).query
-            run = parse_qs(shared).get("run", [""])[0]
-            target = "/?run=" + run if re.fullmatch(r"[\w-]{1,64}", run, re.ASCII) else "/"
+                return HTMLResponse(sign_in(problem, run), 401, headers=self.headers)
+            target = "/?run=" + run if run else "/"
             response = RedirectResponse(target, 303, headers=self.headers)
             response.set_cookie(
                 self.cookie,
@@ -625,12 +703,17 @@ class Gateway:
             view = await to_thread.run_sync(self.board.view, person.account)
             # A fake person's code never opens a real person. Keys elsewhere stay elsewhere.
             fakes = [p["name"] for p in view["demoPeople"]]
+            # Also after that fake person was deleted.
+            past = [(h.get("change") or {}).get("before") or {} for h in view["directoryHistory"]]
+            left = {was["name"] for was in past if was.get("status") == "Demo"}
             here = [
                 p["name"]
                 for p in view["people"]
                 if p["status"] == "Approved" and self.key_file(p["keyid"])
             ]
-            allowed = fakes if not home or home.name in fakes else here + fakes
+            real = home and home.name in [p["name"] for p in view["people"]]
+            fake = not home or home.name in fakes or home.name in left or fictional_name(home.name)
+            allowed = here + fakes if real or not fake else fakes
             if request.method == "GET":
                 names = list(dict.fromkeys([home.name, *allowed])) if home else allowed
                 return JSONResponse({"people": names}, headers=self.headers)
@@ -676,6 +759,7 @@ class Gateway:
                 {
                     "revision": json.loads(raw)["revision"],
                     "offline": False,
+                    "name": request.state.person.name,
                     "imports": self.jobs.imports(request.state.person.account),
                 },
                 headers=self.headers,
@@ -704,11 +788,18 @@ class Gateway:
                     headers=self.headers,
                 )
 
-        @mcp.custom_route("/job", methods=["GET"])
+        @mcp.custom_route("/job", methods=["GET", "POST"])
         async def job(request):
+            person = request.state.person
             try:
                 key = request.query_params.get("id", "")
-                result = await to_thread.run_sync(self.job, request.state.person, key)
+                if request.method == "POST":  # Its owner removes a failed import for good.
+                    await to_thread.run_sync(self.jobs.drop, person.account, key)
+                    return JSONResponse({}, headers=self.headers)
+                if request.query_params.get("draft"):
+                    draft = await to_thread.run_sync(self.jobs.draft, person.account, key)
+                    return JSONResponse(draft, headers=self.headers)
+                result = await to_thread.run_sync(self.job, person, key)
                 return JSONResponse(result, headers=self.headers)
             except RuleError as exc:
                 return JSONResponse({"error": str(exc)}, 409, headers=self.headers)
@@ -762,9 +853,14 @@ class Gateway:
             if path == "/login" or (not person and path != "/"):
                 peer = request.client.host if request.client else "local"
                 now = time.monotonic()
-                attempts = self.attempts.setdefault(peer, deque(maxlen=40))
+                # An agent with an old code must not lock people out of the sign-in page.
+                attempts = self.attempts.setdefault((peer, path == "/mcp"), deque(maxlen=40))
                 if len(attempts) == 40 and now - attempts[0] < 60:
-                    return Response(status_code=429, headers={"Retry-After": "60"})
+                    return HTMLResponse(
+                        sign_in("Too many wrong codes. Wait a minute, then try again."),
+                        429,
+                        headers=self.headers | {"Retry-After": "60"},
+                    )
                 request.state.attempts = attempts
                 if path == "/mcp" and auth:
                     attempts.append(now)
@@ -815,9 +911,10 @@ TOOLS = {
         "several experiments use the source, add run, the experiment ID. "
         "updateSource replaces promises for review. If the Doc is unchanged and the "
         "user wants the promises written again, add redraft=true. Ask first if any are signed. "
-        "For a title change use "
-        "updatePlan with run, revision and reason. To delete an experiment use archive with run, "
-        "revision and reason. It moves to Deleted, its record is kept, and restore brings it "
+        "To rename an experiment made from pasted text use updatePlan with run, revision, title "
+        "and reason. This clears its signatures and evidence. One from a Doc keeps its name. "
+        "To delete an experiment use archive with run, revision and reason. It moves to Deleted, "
+        "its record is kept, and restore brings it "
         "back. Deleted experiments are listed by get_screen with screen=archive. publish appends "
         "the promises to the linked Doc, where everyone with access can read them. Ask the user "
         "first for archive and publish.",
@@ -851,8 +948,9 @@ TOOLS = {
     "delete_promise": (
         ("delete", "withdrawDelete"),
         (
-            "Request deletion with id, assigned role and reason, or withdraw by id. "
-            "Approval requires a signature."
+            "Ask for a deletion with id, role (the signer who approves it) and reason, or "
+            "withdraw by id. Approval requires a signature. If no signer has a key, leave out "
+            "role and the promise is deleted at once."
         ),
     ),
     "comment": (
@@ -864,7 +962,8 @@ TOOLS = {
         (
             "Requests are sent automatically for each promise whose signers have an approved "
             "key, and when evidence is saved. Use request only to ask again after a decline, "
-            "with phase promise, before or post and accept=true. To nudge people, get_screen "
+            "with phase promise, before or post and accept=true. To see who must sign or add "
+            "evidence, and to nudge them, get_screen "
             "with screen=pending returns a ready Slack message for each person. Show them, "
             "or send them with your Slack tools if the user asks."
         ),
@@ -879,7 +978,8 @@ TOOLS = {
     "submit_signature": (
         ("decide",),
         (
-            "Supply decisions with signed receipts for exact requests. Use forSigner "
+            "Supply decisions with signed receipts for exact requests. When declining, say why "
+            "in reason. Use forSigner "
             "for an administrator signing on behalf. Never send private keys."
         ),
     ),
@@ -893,24 +993,38 @@ TOOLS = {
         " results link if there is one) and finished (ISO timestamp with timezone).",
     ),
     "manage_people": (
-        (
-            "upload",
-            "approveKey",
-            "revokeKey",
-            "editPerson",
-            "replaceKey",
-            "removeKey",
-            "deletePerson",
-        ),
+        PEOPLE_KINDS,
         (
             "To add a person on a gateway on this computer, use upload with revision 0, name and "
             "title only. AsExec makes their signing key there and they can sign at once. For "
-            "other actions use the current name, title, revision, status and keyid. On a shared "
+            "other actions use the current name, title, revision, status and keyid. removeKey "
+            "revokes a key someone else may have: its signatures stop counting everywhere, also "
+            "in recorded runs. replaceKey gives a new key and keeps recorded runs. On a shared "
             "gateway, upload also needs file with the public JSON and enroll=true, then "
             "approveKey with confirmedId."
         ),
     ),
 }
+
+
+class Server(uvicorn.Server):
+    """Continue old imports only once this is the server that answers, and stop them with it."""
+
+    def __init__(self, config, gateway):
+        super().__init__(config)
+        self.gateway = gateway
+        gateway.stopping = lambda: self.should_exit
+
+    async def startup(self, sockets=None):
+        await super().startup(sockets)
+        if self.started:
+            await to_thread.run_sync(self.gateway.resume)
+
+    async def shutdown(self, sockets=None):
+        await super().shutdown(sockets)
+        # Everything asked for is saved now. Only drafts are left. They start again next time.
+        self.gateway.board.closing = True
+        subprocess.run(["pkill", "-P", str(os.getpid())], check=False)
 
 
 def main():
@@ -930,6 +1044,10 @@ def main():
     grant.add_argument("--issuer")
     grant.add_argument("--subject")
     grant.add_argument("--client")
+    grant.add_argument("--agent", action="store_true", help="opens MCP only, not the dashboard")
+    cmd.add_parser("whose", help="name the person a code file belongs to").add_argument(
+        "file", type=Path
+    )
     cmd.add_parser("revoke").add_argument("account")
     cmd.add_parser("members")
     cmd.add_parser("events")
@@ -1023,17 +1141,23 @@ def main():
     access = Access(root)
     if args.command == "grant":
         require(bool(args.out) != bool(args.issuer), "Supply --out or OAuth settings.")
+        # A code for "alex morgan" belongs to Alex Morgan in People.
+        view = Board(root).view()
+        names = {p["name"].casefold(): p["name"] for p in view["people"] + view["demoPeople"]}
         print(
             issue(
                 access,
-                args.name,
+                names.get(args.name.strip().casefold(), args.name),
                 args.out,
+                agent=args.agent,
                 days=args.days,
                 issuer=args.issuer,
                 subject=args.subject,
                 client=args.client,
             )
         )
+    if args.command == "whose":
+        print(access.named(args.file.read_text().strip()) or "")
     if args.command == "revoke":
         access.revoke(args.account)
     if args.command in ("members", "events"):
@@ -1050,15 +1174,19 @@ def main():
             args.keys,
         )
         gateway.board.view()
-        gateway.watcher.start()
-        uvicorn.run(
-            gateway.app(),
-            host="127.0.0.1",
-            port=args.port,
-            proxy_headers=False,
-            access_log=False,
-            limit_concurrency=64,
+        server = Server(
+            uvicorn.Config(
+                gateway.app(),
+                host="127.0.0.1",
+                port=args.port,
+                proxy_headers=False,
+                access_log=False,
+                limit_concurrency=64,
+            ),
+            gateway,
         )
+        gateway.watcher.start()
+        server.run()
 
 
 if __name__ == "__main__":

@@ -12,7 +12,11 @@ from urllib.parse import urlsplit
 
 import jwt
 
-from .board import field
+from .board import plain
+
+
+class AgentCode(ValueError):
+    """An agent's code opens MCP only, so nobody can click as a person with it."""
 
 
 def fingerprint(token):
@@ -75,6 +79,8 @@ class Access:
               CREATE TABLE IF NOT EXISTS journal(
                 seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, account TEXT, action TEXT NOT NULL);
             """)
+            if "agent" not in [row[1] for row in db.execute("PRAGMA table_info(member)")]:
+                db.execute("ALTER TABLE member ADD COLUMN agent INTEGER")
 
     @contextmanager
     def db(self):
@@ -85,9 +91,9 @@ class Access:
         finally:
             conn.close()
 
-    def grant(self, name, *, days=30, issuer=None, subject=None, client=None):
-        name = field(name, 100)
-        if not name.isprintable() or "," in name or not 1 <= days <= 365:
+    def grant(self, name, *, days=30, issuer=None, subject=None, client=None, agent=False):
+        name = plain(name)
+        if "," in name or not 1 <= days <= 365:
             raise ValueError("Use a single name and a lifetime of 1 to 365 days.")
         if not (all((issuer, subject, client)) or (issuer, subject, client) == (None, None, None)):
             raise ValueError("Supply issuer, subject and client ID together.")
@@ -101,7 +107,8 @@ class Access:
                 "UPDATE member SET revoked=? WHERE expires<=? AND revoked IS NULL", (now, now)
             )
             db.execute(
-                "INSERT INTO member VALUES(?,?,?,?,?,?,?,NULL)",
+                "INSERT INTO member(account,name,credential,issuer,subject,client,expires,agent)"
+                " VALUES(?,?,?,?,?,?,?,?)",
                 (
                     account,
                     name,
@@ -110,6 +117,7 @@ class Access:
                     subject,
                     client,
                     now + days * 86400,
+                    1 if agent else None,
                 ),
             )
             db.execute("INSERT INTO journal(at,account,action) VALUES(?,?,'grant')", (now, account))
@@ -130,6 +138,28 @@ class Access:
             db.execute(
                 "INSERT INTO journal(at,account,action) VALUES(?,?,'revoke')", (now, account)
             )
+
+    def rename(self, old, new):
+        """A corrected name keeps its sign-in."""
+        with self.db() as db:
+            db.execute("UPDATE member SET name=? WHERE name=?", (new, old))
+
+    def person(self, account, via=None):
+        """Who an account belongs to, while it may still be used."""
+        with self.db() as db:
+            row = db.execute(
+                "SELECT account,name FROM member WHERE account=? AND revoked IS NULL AND expires>?",
+                (account, int(time.time())),
+            ).fetchone()
+        return Principal(*row, via) if row else None
+
+    def named(self, token):
+        """Whose code this is, also after it expired."""
+        with self.db() as db:
+            row = db.execute(
+                "SELECT name FROM member WHERE credential=?", (fingerprint(token),)
+            ).fetchone()
+        return row[0] if row else None
 
     def verify(self, token, *, cookie=False):
         if not token or len(token) > 8192:
@@ -185,6 +215,10 @@ class Access:
         now = int(time.time())
         session = secrets.token_urlsafe(32)
         with self.db() as db:
+            if db.execute("SELECT agent FROM member WHERE account=?", (person.account,)).fetchone()[
+                0
+            ]:
+                raise AgentCode("This code is for an agent. Use your own sign-in code.")
             db.execute("DELETE FROM session WHERE expires<=?", (now,))
             db.execute(
                 "INSERT INTO session VALUES (?,?,?)",

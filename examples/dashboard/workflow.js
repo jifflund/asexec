@@ -61,36 +61,37 @@ let linkedDocsEnabled = false;
 // Plans still being drafted. They show as placeholders until their promises are saved.
 let imports = [];
 const awaited = new Set();
-const drafts = new Map();
-const removedImports = new Set(
-  JSON.parse(sessionStorage.getItem("asexec-removed-imports") || "[]"),
-);
 const pendingImports = () => imports.filter((x) => !x.run);
 const wantedRun = () => new URLSearchParams(location.search).get("run");
 function noteImports(found = []) {
   const key = (list) => JSON.stringify(list.map((x) => [x.id, x.run, x.error]));
   const before = key(imports);
-  imports = found
-    .filter((x) => !removedImports.has(x.id))
-    .map((x) => ({ ...x, since: Date.now() - x.seconds * 1000 }));
+  imports = found.map((x) => ({ ...x, since: Date.now() - x.seconds * 1000 }));
   for (const x of pendingImports()) if (!x.error) awaited.add(x.id);
   return key(imports) !== before;
 }
 // Show finished imports without interrupting someone who has moved on to other work.
 async function syncImports(found) {
   const changed = noteImports(found);
-  const ready = imports.filter((x) => x.run && awaited.delete(x.id));
-  if (ready.length) await loadBoard();
+  const ready = imports.filter((x) => x.run && awaited.has(x.id));
+  if (ready.length) {
+    // Draw everything that was read, not only the new experiment.
+    await reload();
+    if (!ready.every((x) => runs.some((r) => r.id === x.run))) return; // Look again next time.
+    for (const x of ready) awaited.delete(x.id);
+  }
   const shown = ready.find((x) => x.id === wantedRun() || x.run === active?.id);
   if (shown) return showImported(shown.run);
   if (ready.length) toast(ready.map((x) => x.title).join(", ") + " is ready");
-  if (changed && !active && !showingPeople()) openRun(wantedRun());
+  else if (changed && !active && !showingPeople()) openRun(wantedRun(), false);
 }
 function showImported(run) {
-  openRun(run);
+  openRun(run, !wantedRun());
   reviewBatch("promise");
   completeAction({ kind: "addPlan" });
 }
+// The server forgets a failed import once its owner removes it or tries again.
+const forgetImport = (id) => api({}, "/job?id=" + id);
 async function startImport(action) {
   if (busy) return;
   busy = true;
@@ -101,12 +102,14 @@ async function startImport(action) {
       { operator, administrator, operationId: crypto.randomUUID(), ...action },
       "/board",
     );
-    drafts.set(job, action);
     // A wrong link usually fails at once. Keep the form open just long enough to say so.
     for (const wait of [60, 150, 300, 600]) {
       await new Promise((resolve) => setTimeout(resolve, wait));
-      const result = await api(null, "/job?id=" + job);
-      if (result.error) throw Error(result.error);
+      const result = await api(null, "/job?id=" + job).catch(async (e) => {
+        // The form still has what was typed, so a failed row in the list would only confuse.
+        await forgetImport(job).catch(() => {});
+        throw e;
+      });
       if (!result.done) continue;
       await loadBoard(result.view);
       drawer.close();
@@ -143,25 +146,37 @@ function importPage(x) {
   if (x.error) {
     main.innerHTML = heading(
       "Import failed",
-      "<span>" + escape(x.error) + "</span><span>Nothing was saved.</span>",
+      "<span>" +
+        escape(x.error) +
+        "</span>" +
+        (/not(hing)? .*saved|before the promises were saved/i.test(x.error)
+          ? ""
+          : "<span>Nothing was saved.</span>"),
       "failed",
       '<div class="actions">' +
         button("retryImport", "Try again", "primary") +
         button("removeImport", "Remove") +
         "</div>",
     );
-    $("retryImport").onclick = () => {
-      addDocument();
-      const draft = drafts.get(x.id);
-      $("docName").value = x.title;
-      $("docURL").value = draft?.url || draft?.source || "";
-      $("docURL").dispatchEvent(new Event("input"));
+    $("retryImport").onclick = async () => {
+      try {
+        const draft = await api(null, "/job?draft=1&id=" + x.id);
+        addDocument();
+        $("docName").value = x.title;
+        $("docURL").value = draft.url || draft.source || "";
+        $("docURL").dispatchEvent(new Event("input", { bubbles: true }));
+      } catch (e) {
+        fail(e);
+      }
     };
-    $("removeImport").onclick = () => {
-      removedImports.add(x.id);
-      sessionStorage.setItem("asexec-removed-imports", JSON.stringify([...removedImports]));
-      imports = imports.filter((other) => other.id !== x.id);
-      openRun();
+    $("removeImport").onclick = async () => {
+      try {
+        await forgetImport(x.id);
+        imports = imports.filter((other) => other.id !== x.id);
+        openRun();
+      } catch (e) {
+        fail(e);
+      }
     };
     return;
   }
@@ -401,7 +416,10 @@ async function reload() {
     previous = filter,
     scope = $("scope")?.value,
     page = window.scrollY,
-    place = main.querySelector(".scroll")?.scrollTop;
+    place = main.querySelector(".scroll")?.scrollTop,
+    picked = main.querySelector("tr.picked")?.dataset.id,
+    field = main.contains(document.activeElement) && document.activeElement,
+    caret = field && field.id === "search" && [field.selectionStart, field.selectionEnd];
   await refresh(view);
   if (active) main.querySelector('[data-filter="' + previous + '"]')?.onclick();
   if (scope && $("scope")) $("scope").value = scope;
@@ -409,9 +427,22 @@ async function reload() {
     $("search").value = search;
     $("search").dispatchEvent(new Event("input"));
   }
+  // The chosen row stays chosen, also when rows moved. A key must not act on another one.
+  const rows = [...main.querySelectorAll("tr[data-id]")];
+  const row = rows.findIndex((tr) => tr.dataset.id === picked);
+  if (row >= 0) markSelection(row);
+  if (field && !drawer.open) {
+    (field.id ? $(field.id) : field.matches("tr") && rows[row])?.focus({ preventScroll: true });
+    if (caret) $("search")?.setSelectionRange(...caret);
+  }
   window.scrollTo(0, page);
   if (place && main.querySelector(".scroll")) main.querySelector(".scroll").scrollTop = place;
 }
+// A field keeps its cursor after it was used. Only wait while someone really uses it.
+let used = 0;
+for (const kind of ["input", "keydown", "pointerdown"])
+  addEventListener(kind, () => (used = Date.now()), true);
+const searching = () => document.activeElement?.matches("input,select") && Date.now() - used < 4000;
 // Open a form on what is saved now. Someone may have changed it while this panel was open.
 function anew(show) {
   return async () => {
@@ -578,7 +609,7 @@ function managedPromise(p) {
         Math.max(3, parts.steps.length + 1),
       ) +
       '<div id="requirement">' +
-      input("need", "Proof", p?.need) +
+      input("need", "Proof", p?.phase === "approval" ? "" : p?.need) +
       "</div>" +
       input("promiseWhen", "When", parts.when) +
       input("promiseWhy", "Why", parts.why) +
@@ -588,7 +619,7 @@ function managedPromise(p) {
         "Required signers, separated by commas",
         p?.signers.map((s) => s.name).join(", "),
       ) +
-      "<small>Type a name or title. Use Enter to select and a comma to add another signer.</small>" +
+      '<small>Type a name or title. Use Enter to select and a comma to add another signer.</small><p class="alert" id="strangers" role="status"></p>' +
       input(
         "clauses",
         "Where the plan says this · C2 is section C2, L68 is line 68",
@@ -598,7 +629,9 @@ function managedPromise(p) {
       (p
         ? "<p>Only " +
           p.id +
-          " needs signing again. Other promises keep their signatures and evidence.</p>"
+          " needs signing again" +
+          (p.note ? ", and its evidence must be added again" : "") +
+          ". Other promises keep their signatures and evidence.</p>"
         : "<p>Only this promise needs signing. Other promises keep their signatures and evidence.</p>"),
     p ? "Save revision" : "Add promise",
     () => ({
@@ -617,6 +650,24 @@ function managedPromise(p) {
     $("requirement").hidden = $("phase").value === "approval";
   };
   $("phase").onchange();
+  const listed = new Set(
+    [...directoryUsers, ...demoPeople].map((person) => person.name.toLowerCase()),
+  );
+  const strangers = () => {
+    const names = $("names")
+      .value.split(",")
+      .map((x) => x.trim());
+    // While someone still types the last name, it is not wrong yet.
+    if (document.activeElement === $("names")) names.pop();
+    const unknown = names.filter((x) => x && !listed.has(x.toLowerCase()));
+    $("strangers").textContent = unknown.length
+      ? unknown.join(", ") + " cannot sign until someone adds them in People & keys."
+      : "";
+  };
+  $("names").addEventListener("input", strangers);
+  $("names").addEventListener("change", strangers);
+  $("names").addEventListener("blur", strangers);
+  strangers();
 }
 const workflow = [
   ["Plan", "View the plan or update it from its source."],
@@ -685,12 +736,10 @@ function nextTask(r) {
     "checks",
   );
   if (r.archived)
-    return task(
-      "Deleted",
-      "The record is kept. Restore it to make changes.",
-      "Restore experiment",
-      "restore",
-    );
+    return {
+      ...task("", deletedLine(r), "Restore experiment", "restore"),
+      optional: true,
+    };
   if (r.imported)
     return r.post
       ? report
@@ -783,13 +832,11 @@ function nextTask(r) {
     const all = pending(kind);
     const mine = count(all, (s) => s.name === operator);
     if (!mine) continue;
-    const others = all.length - mine;
     return task(
       "Review your " + quantity(mine, promise ? "promise" : "evidence item"),
-      (promise
+      promise
         ? "Sign each promise you agree to."
-        : "Check each outcome and its evidence before signing.") +
-        (others ? " " + quantity(others, "other signature") + " pending." : ""),
+        : "Check each outcome and its evidence before signing.",
       "Sign " + quantity(mine, promise ? "promise" : "evidence item"),
       promise ? 3 : phase === "before" ? 5 : 8,
     );
@@ -809,11 +856,6 @@ function nextTask(r) {
     );
   const myEvidence = unrecorded.filter(isMine);
   if (myEvidence.length) return recordTask(myEvidence);
-  const people = new Set(
-    [...directoryUsers, ...demoPeople]
-      .filter((p) => ["Approved", "Demo"].includes(p.status))
-      .map((p) => p.name),
-  );
   for (const p of r.rows) {
     if (p.deletion) continue;
     if (!p.signers.length)
@@ -825,11 +867,18 @@ function nextTask(r) {
         p,
         "blocked",
       );
-    const missing = p.signers.find((s) => !people.has(s.name));
+    // After the run an Administrator signs for someone who left. Nobody can replace them.
+    const missing = p.signers.find(
+      (s) => !hasKey(s.name) && !(r.runRecord && s.status === "approved"),
+    );
     if (missing)
       return task(
-        "Missing key for " + missing.name,
-        p.id + " needs an approved public key before signing.",
+        missing.name === operator ? "You have no approved key" : "Missing key for " + missing.name,
+        missing.name === operator
+          ? "Your key was revoked, or you are not in People & keys. You need a key to sign " +
+              p.id +
+              "."
+          : p.id + " needs an approved public key before signing.",
         "Resolve missing key",
         "key",
         p,
@@ -841,28 +890,35 @@ function nextTask(r) {
       p.signers.some((s) => (promise ? s.status === "rejected" : s.resultAt && !s.result)),
     );
     if (declined)
-      return task(
-        declined.id + " · " + (promise ? "Promise" : "Evidence") + " declined",
-        "Review the decision before editing or requesting fresh signatures.",
-        promise ? "Review declined promise" : "Review declined evidence",
-        "declined",
-        declined,
-        "failed",
-      );
+      return {
+        ...task(
+          declined.id + " · " + (promise ? "Promise" : "Evidence") + " declined",
+          "See who declined it and why. Then change it, or ask for the signature again.",
+          promise ? "Review declined promise" : "Review declined evidence",
+          "declined",
+          declined,
+          "failed",
+        ),
+        // Anyone may fix it, but it is the signers' promise.
+        optional: !isMine(declined),
+      };
   }
   const failed = r.rows.find(
     (p) =>
       p.phase === phase && p.note && p.outcome !== "fulfilled" && p.signers.every((s) => s.result),
   );
   if (failed)
-    return task(
-      failed.id + " · Evidence did not pass",
-      "Review the outcome. Update it only when you have new evidence.",
-      "Correct evidence",
-      "correct",
-      failed,
-      "failed",
-    );
+    return {
+      ...task(
+        failed.id + " · Evidence did not pass",
+        "Review the outcome. Update it only when you have new evidence.",
+        "Correct evidence",
+        "correct",
+        failed,
+        "failed",
+      ),
+      optional: !isMine(failed),
+    };
   // Other people's evidence is never your duty, but you may add what you have.
   if (unrecorded.length)
     return {
@@ -871,6 +927,18 @@ function nextTask(r) {
       optional: true,
     };
   const waiting = [...pending("promise"), ...pending("evidence")];
+  const left = waiting.map((s) => s.name).filter((name) => !hasKey(name));
+  if (
+    left.length &&
+    hasKey(operator) &&
+    (!fakePerson(operator) || left.every((n) => n.startsWith("Fake ")))
+  )
+    return task(
+      nameList(left) + " can no longer sign",
+      "They have no key any more. You sign for them with your own key.",
+      "Sign for " + nameList(left),
+      "cover",
+    );
   if (waiting.length)
     return task(
       "Waiting for " + nameList(waiting.map((s) => s.name)),
@@ -881,6 +949,16 @@ function nextTask(r) {
       "waiting",
     );
   if (deletions.length) return deletionTask(deletions[0], false);
+  const stuck = r.rows.find((p) => p.deletion && !hasKey(p.deletion.role));
+  if (stuck)
+    return task(
+      "Nobody can decide the deletion of " + stuck.id,
+      stuck.deletion.role + " has no approved key. Withdraw the request and ask someone else.",
+      "Review deletion",
+      "delete",
+      stuck,
+      "blocked",
+    );
   if (!r.promisesSigned) {
     const changed = r.version > 1 || r.rows.some((p) => p.edited);
     return task(
@@ -960,23 +1038,39 @@ function experimentStatus(r, next) {
                     : r.pre
                       ? ["incomplete", "Almost ready", "Only the final check is left"]
                       : ["incomplete", "Don’t run yet", todo];
-  const signing = new Set(
-    r.rows.flatMap((p) =>
-      p.signers
-        .filter((s) => s.packets && Object.keys(s.packets).length && s.name !== operator)
-        .map((s) => s.name),
-    ),
+  const asked = r.rows.flatMap((p) =>
+    p.signers
+      .filter((s) => s.packets && Object.keys(s.packets).length && s.name !== operator)
+      .map((s) => s.name),
   );
+  const signing = new Set(asked.filter(hasKey));
+  // Before the run such a promise needs another signer. Afterwards someone signs for them.
+  const keyless = ended
+    ? asked.filter((name) => !hasKey(name))
+    : allSigners(r)
+        .map((s) => s.name)
+        .filter((name) => !hasKey(name));
   const proving = new Set(
     rows
       .filter((p) => !p.note && p.canReport && !isMine(p))
       .flatMap((p) => p.signers.map((s) => s.name))
-      .filter((name) => !signing.has(name)),
+      .filter((name) => !signing.has(name) && hasKey(name)),
   );
-  const others = [
-    signing.size && nameList(signing) + " must sign",
-    proving.size && nameList(proving) + " must add evidence",
-  ].filter(Boolean);
+  const stuck = r.archived ? [] : r.rows.filter((p) => (broken(p) || wasDeclined(p)) && !isMine(p));
+  const others = r.archived
+    ? []
+    : [
+        signing.size && nameList(signing) + " must sign",
+        keyless.length &&
+          (ended
+            ? "An Administrator must sign for " + nameList(keyless)
+            : nameList(keyless) + (new Set(keyless).size > 1 ? " have" : " has") + " no key"),
+        proving.size && nameList(proving) + " must add evidence",
+        stuck.length &&
+          nameList(stuck.flatMap((p) => p.signers.map((s) => s.name))) +
+            " must sort out " +
+            stuck.map((p) => p.id).join(", "),
+      ].filter(Boolean);
   const mine = next.tone !== "waiting" && next.step !== "checks" && !next.optional && !r.archived;
   return (
     '<button class="status ' +
@@ -998,9 +1092,38 @@ function experimentStatus(r, next) {
     "</span></button>"
   );
 }
+// Everyone else who still has to sign or add evidence.
 const othersUnsigned = (r) =>
   r?.managed &&
-  r.rows.some((p) => p.signers.some((s) => s.packets?.promise || s.packets?.evidence));
+  (r.rows.some((p) => p.signers.some((s) => s.packets?.promise || s.packets?.evidence)) ||
+    Object.keys(r.messages || {}).some((name) => name !== operator));
+// When, who and why, under the name of a deleted experiment.
+function deletedLine(r) {
+  const gone = r.deletedBy;
+  return gone
+    ? "Deleted by " +
+        displayActor(gone.actor, r) +
+        " on " +
+        stamp(gone.at) +
+        ". Why: " +
+        gone.reason.replace(/[.\s]*$/, ".")
+    : "Restore it to make changes.";
+}
+// Open the first promise of somebody who left at once. The list stays one click back.
+function signForLeft() {
+  if (!administrator) return showUnsigned();
+  for (const kind of ["promise", "evidence"])
+    for (const p of active.rows)
+      for (const s of p.signers)
+        if (s.packets?.[kind] && !hasKey(s.name))
+          return decisions(kind, active.rows, null, {
+            id: p.id,
+            name: s.name,
+            kind,
+            payload: s.packets[kind],
+          });
+  showUnsigned();
+}
 function showUnsigned() {
   const promises = active.rows.some((p) => p.signers.some((s) => s.packets?.promise));
   decisions(promises ? "promise" : "evidence", active.rows);
@@ -1049,6 +1172,8 @@ function doNext() {
       return managePlan("restore");
     case "waiting":
       return showUnsigned();
+    case "cover":
+      return signForLeft();
     case "checks":
       return checks();
     case "add":
@@ -1093,7 +1218,7 @@ function managePlan(kind) {
     (edit
       ? input("docName", "Experiment name", active.title) +
         area("sourcePlan", "Plan text", active.sourceText, 8) +
-        "<p>Keep existing promise assignments. Recheck all source references. Saving clears current evidence and signatures. History preserves earlier versions.</p>"
+        "<p>Each promise keeps citing the same line, also when lines move. Saving clears all signatures and evidence. History keeps them.</p>"
       : "<p>" +
         escape(active.title) +
         (kind === "archive"
@@ -1397,24 +1522,47 @@ function pendingPeople(pending) {
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push({ id, at: JSON.parse(payload).request.at });
   }
+  // Nobody asked them, so nothing is pending, yet their evidence is still missing.
+  const owing = new Map();
+  for (const p of active.rows)
+    if (p.canReport && !p.note)
+      for (const s of p.signers)
+        if (s.status === "approved" && s.name !== operator && !groups.has(s.name))
+          owing.set(s.name, [...(owing.get(s.name) || []), p.id]);
+  const names = [...groups.keys(), ...owing.keys()];
   return (
     '<section id="pendingPeople"><h2>Waiting for ' +
-    (groups.size === 1 ? escape(pending[0].name) : quantity(groups.size, "person")) +
-    " to sign</h2><p>You have nothing to sign here. Copy a message into Slack, or ask your agent to send it." +
+    (names.length === 1 ? escape(names[0]) : quantity(names.length, "person")) +
+    (owing.size ? "" : " to sign") +
+    "</h2><p>You have nothing to sign here. Copy a message into Slack, or ask your agent to send it." +
     (location.hostname === "127.0.0.1" ? " The link only opens on this computer." : "") +
     "</p>" +
-    [...groups]
-      .sort(([a], [b]) => titleOrder.compare(a, b))
+    names
+      .sort(titleOrder.compare)
       .map(
-        ([name, ids]) =>
+        (name) =>
           '<div class="pending-person"><span>' +
           escape(personLabel(name)) +
           "<small>" +
-          escape(ids.map((x) => x.id).join(", ")) +
-          " · Requested " +
-          escape(date(ids.map((x) => x.at).sort()[0])) +
-          " UTC</small></span><span>" +
-          quantity(ids.length, "signature") +
+          (owing.has(name)
+            ? escape(owing.get(name).join(", ")) +
+              "</small></span><span>" +
+              quantity(owing.get(name).length, "evidence item")
+            : groups
+                .get(name)
+                .map((x) => escape(x.id))
+                .join(", ") +
+              " · Requested " +
+              escape(
+                date(
+                  groups
+                    .get(name)
+                    .map((x) => x.at)
+                    .sort()[0],
+                ),
+              ) +
+              " UTC</small></span><span>" +
+              quantity(groups.get(name).length, "signature")) +
           "</span></div>" +
           (active.messages?.[name]
             ? '<div class="slack-message"><p>' +
@@ -1425,6 +1573,19 @@ function pendingPeople(pending) {
       .join("") +
     "</section>"
   );
+}
+function bindCopies() {
+  for (const copy of drawer.querySelectorAll("[data-copy]"))
+    copy.onclick = async () => {
+      const text = copy.previousElementSibling;
+      try {
+        await navigator.clipboard.writeText(text.textContent);
+        copy.textContent = "Copied ✓";
+      } catch {
+        getSelection().selectAllChildren(text);
+        copy.textContent = "Selected. Press ⌘C or Ctrl+C";
+      }
+    };
 }
 // Keep the assigned request intact. The administrator signs the enclosing
 // record with their own key. Field order matches administrator_packet.
@@ -1542,6 +1703,10 @@ function decisions(kind, rows, session, cover, fromRow = false) {
     : pending.filter((x) => x.name === operator);
   const noun = kind === "promise" ? "promise" : kind === "delete" ? "deletion" : "evidence item";
   if (!session && !pending.length) {
+    if (kind !== "delete" && othersUnsigned(active)) {
+      panel("Waiting for others", pendingPeople([]));
+      return bindCopies();
+    }
     panel(
       "Signature requests",
       "<p>No pending decisions with an approved key. Check for missing keys or declined requests.</p>",
@@ -1634,7 +1799,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
               : "Choose your private key to sign on this device.") +
             "</p>"
           : keyMissing
-            ? "<p>Your signing key is not on this computer. Make a new one to sign here. Signatures from your old key stop counting.</p>"
+            ? "<p>Your signing key is not on this computer. Make a new one to sign here. In open experiments you then sign again with it.</p>"
             : "") +
         '<details id="reviewDetails"><summary>More details</summary>' +
         sub("Signing as " + personLabel(operator)) +
@@ -1725,7 +1890,11 @@ function decisions(kind, rows, session, cover, fromRow = false) {
       errors(),
     current
       ? editControls(row, review.fromRow) +
-          (kind === "evidence" ? button("result", "Edit evidence") : "") +
+          (kind === "evidence"
+            ? (teamGateway && !cover
+                ? button("deleteEvidence", "Remove evidence…", "danger")
+                : "") + button("result", "Edit evidence")
+            : "") +
           (cover ? button("backPending", "Back") : button("skipOne", "Skip")) +
           (automatic ? "" : button("chooseKey", "Choose private key")) +
           (cover || keyMissing ? "" : button("declineOne", "Decline", "danger")) +
@@ -1776,17 +1945,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
           active.rows.filter((p) => ids.includes(p.id)),
         );
     };
-  for (const copy of drawer.querySelectorAll("[data-copy]"))
-    copy.onclick = async () => {
-      const text = copy.previousElementSibling;
-      try {
-        await navigator.clipboard.writeText(text.textContent);
-        copy.textContent = "Copied ✓";
-      } catch {
-        getSelection().selectAllChildren(text);
-        copy.textContent = "Selected. Press ⌘C or Ctrl+C";
-      }
-    };
+  bindCopies();
   if ($("reviewRemaining")) $("reviewRemaining").onclick = () => decisions(kind, scoped());
   if (current) {
     function advance(choice) {
@@ -1818,6 +1977,7 @@ function decisions(kind, rows, session, cover, fromRow = false) {
             }
           : { decisions: [await signLocal(current, decision, teamKey.key)] };
         if (cover) action.forSigner = d.signer;
+        if (decision === "decline") action.reason = $("declineReason").value.trim();
         if (!origin.isConnected || !drawer.open) return;
         await dispatch({ kind: "decide", ...action }, () => advance(decision));
       } catch (e) {
@@ -1834,12 +1994,26 @@ function decisions(kind, rows, session, cover, fromRow = false) {
           drawer.close();
           // The requests now name the new key.
           openRun(active.id);
-          toast("Your key is ready. Click the blue button to sign.");
+          toast(
+            "Your key is ready." +
+              ([3, 5, 8].includes(nextTask(active).step) ? " Click the blue button to sign." : ""),
+          );
         } catch (e) {
           fail(e);
         }
       };
-    if ($("declineOne")) $("declineOne").onclick = () => submit("decline");
+    if ($("declineOne"))
+      $("declineOne").onclick = () => {
+        if (!$("declineReason")) {
+          const ask = document.createElement("div");
+          ask.innerHTML = area("declineReason", "Why do you decline? Everyone sees this.");
+          $("error").before(ask);
+          $("declineReason").scrollIntoView({ block: "nearest" });
+          return $("declineReason").focus();
+        }
+        if (!$("declineReason").value.trim()) return fail(Error("Say why, so someone can fix it."));
+        submit("decline");
+      };
   }
   if (current && !automatic) {
     const input = $("localKey");
@@ -1954,12 +2128,20 @@ async function sync() {
     const data = await api(null, "/status");
     $("mode").textContent = data.offline ? "Agent offline · saved view" : "";
     syncState(!data.offline);
+    if (data.name && operator && data.name !== operator) {
+      // Another window of this browser switched. Nothing here may be saved under the wrong name.
+      const now = "You are now " + data.name + ", switched in another window.";
+      if (typing())
+        return panelNotice("switched", now + " Copy what you typed, then reload the page.");
+      sessionStorage.setItem("asexec-switched", now);
+      return location.reload();
+    }
     if (
       teamGateway &&
       drawer.open &&
       !busy &&
       !data.offline &&
-      data.revision > boardRevision &&
+      data.revision !== boardRevision &&
       reading &&
       !$("error")?.textContent
     ) {
@@ -1983,20 +2165,16 @@ async function sync() {
       drawer.open &&
       !busy &&
       !data.offline &&
-      data.revision > boardRevision &&
+      data.revision !== boardRevision &&
       !$("workspaceChanged") &&
       !$("error")?.textContent
     ) {
-      const notice = document.createElement("div");
-      notice.id = "workspaceChanged";
-      notice.className = "agent-progress";
-      notice.setAttribute("role", "status");
-      notice.textContent =
-        "Someone else saved a change. Keep going. If it affects this, saving will tell you.";
-      drawer.querySelector(".panelhead").after(notice);
+      panelNotice(
+        "workspaceChanged",
+        "Someone else saved a change. Keep going. If it affects this, saving will tell you.",
+      );
     }
-    const typing = document.activeElement?.matches("input,select");
-    if (teamGateway && !data.offline && !busy && !drawer.open && !typing) {
+    if (teamGateway && !data.offline && !busy && !drawer.open && !searching()) {
       await syncImports(data.imports);
       if (drawer.open) return;
     }
@@ -2005,7 +2183,7 @@ async function sync() {
       !busy &&
       !drawer.open
     ) {
-      if (document.activeElement?.matches("input,select")) return;
+      if (searching()) return;
       await reload();
     }
   } catch {
@@ -2013,7 +2191,10 @@ async function sync() {
     $("mode").textContent = "Disconnected · saved view";
   }
 }
-if (managed) setInterval(sync, 3000);
+if (managed) {
+  setInterval(sync, 3000);
+  addEventListener("visibilitychange", sync);
+}
 
 // Known values are suggestions only. New facts and decisions always require human input.
 function choices(id, values) {
@@ -2377,7 +2558,7 @@ function chooseOperator() {
           "<p>Anyone can add a plan, edit promises and record evidence. Signature requests are automatic.</p>" +
           "<h3>Turn it on to manage people and approvals</h3>" +
           "<p>You can add another person, approve their public key or withdraw someone else’s deletion request.</p>" +
-          "<h3>Who signs?</h3><p>Normally you sign your own requests. As Administrator, choose Sign for beside a pending request. While reviewing your own work, open More details to see All pending requests. Use your own key. History shows who signed, for example “Fake Safety Reviewer, as Administrator, signed for Fake CEO.”</p></div>"
+          "<h3>Who signs?</h3><p>Normally you sign your own requests. As Administrator, choose Sign for beside a pending request. While reviewing your own work, open More details to see All pending requests. Use your own key. History shows who signed, for example “Fake Safety Reviewer, as Administrator, signed the promise for Fake CEO.”</p></div>"
         : "") +
       errors(),
     button("identify", operator ? "Apply" : "Continue", "primary"),
@@ -2449,15 +2630,23 @@ const channelLabel = (e) =>
   ({ "team browser": " · in the dashboard", MCP: " · over MCP", CLI: " · command line" })[
     e.channel
   ] || "";
+// A normal sign-in needs no words. Anything else does.
+function roleLabel(e) {
+  const notes = [
+    // Everyone on a team gateway may act as Administrator. Signing for someone says so itself.
+    e.administrator && !teamGateway && "Administrator",
+    e.identitySource !== "authenticated" && e.identitySource,
+  ].filter(Boolean);
+  return notes.length ? " (" + notes.join(", ") + ")" : "";
+}
 function activityLabel(e, r = active) {
   const name = displayActor(e.actor, r) || "Unknown";
   return (
-    (e.automatic ? "Agent · initiated by " : "") +
+    (e.automatic ? "Automatic · started by " : "") +
     name +
-    (e.administrator ? " · Administrator" : "") +
-    (e.identitySource ? " (" + e.identitySource + ")" : "") +
+    roleLabel(e) +
     channelLabel(e) +
-    (e.verifiedSigner ? " · signature verified for " + displayActor(e.verifiedSigner, r) : "")
+    (e.verifiedSigner ? " · signature checked" : "")
   );
 }
 async function activityLog() {
@@ -2469,6 +2658,10 @@ async function activityLog() {
     const registers = new Map(v.runs.map((r) => [r.id, r]));
     const forEvent = (e) => registers.get(e.run) || null;
     const entries = [...v.activity].reverse();
+    // Clicks, reads and the checks that come with a save. Who someone acts as always shows.
+    const small = (e) =>
+      ["decide", "approval"].includes(e.action) ||
+      (e.action === "activity" && !/^(Switched|Turned) /.test(e.message));
     const drive = v.archive;
     const archive = drive
       ? "<section><h3>Google Drive · " +
@@ -2495,8 +2688,9 @@ async function activityLog() {
       "Workspace activity",
       archive +
         input("auditSearch", "Search people, actions or experiments") +
+        '<label class="check"><input type="checkbox" id="auditAll"> Show every click and read too</label>' +
         (teamGateway
-          ? "<p>Times are UTC. Open a record to see the authenticated account and channel.</p>"
+          ? "<p>Times are UTC.</p>"
           : "<p>Times are UTC. Names are self-reported unless backed by a verified signature. Open a record for its account and source.</p>") +
         "<div id='auditEntries'></div>",
       button("auditDownload", "Export activity"),
@@ -2505,6 +2699,7 @@ async function activityLog() {
       const q = $("auditSearch").value.toLowerCase();
       $("auditEntries").innerHTML =
         entries
+          .filter((e) => $("auditAll").checked || !small(e))
           .filter((e) =>
             (JSON.stringify(e) + activityLabel(e, forEvent(e)) + (names.get(e.run) || ""))
               .toLowerCase()
@@ -2518,8 +2713,10 @@ async function activityLog() {
               escape(displayText(e.message, forEvent(e))) +
               "</h3><p>" +
               escape(activityLabel(e, forEvent(e))) +
-              "</p><small>" +
-              escape(names.get(e.run) || e.channel) +
+              "</p>" +
+              (e.reason ? "<p>Why: " + escape(e.reason) + "</p>" : "") +
+              "<small>" +
+              escape(names.get(e.run) || "") +
               "</small>" +
               jsonBlock("Record", e) +
               "</section>",
@@ -2530,7 +2727,7 @@ async function activityLog() {
       "auditSearch",
       entries.flatMap((e) => [displayActor(e.actor, forEvent(e)), e.action, names.get(e.run)]),
     );
-    $("auditSearch").oninput = draw;
+    $("auditSearch").oninput = $("auditAll").onchange = draw;
     draw();
     $("auditDownload").onclick = () =>
       exportJson("asexec-activity", {
@@ -2551,11 +2748,12 @@ function noteInteraction(description, run = active?.id) {
       administrator,
       operationId: crypto.randomUUID(),
       operator,
-      run,
+      // A row that is still importing has no experiment yet.
+      run: runs.some((r) => r.id === run) ? run : undefined,
       description: description.slice(0, 200),
     },
     "/board",
-  ).catch(() => toast("Could not log this interaction. Check your connection."));
+  ).catch(() => (teamGateway ? sync() : toast("Could not log this. Check your connection.")));
 }
 if (managed) {
   document.addEventListener(
@@ -2564,7 +2762,7 @@ if (managed) {
       const t = e.target.closest("button,summary,a,tr[data-id]");
       if (!t || t.disabled || t.id === "identify" || !operator) return;
       const label = t.matches("tr")
-        ? "Open row " + t.dataset.id
+        ? "Open " + (t.querySelector(".name, b")?.textContent || t.dataset.id)
         : (t.getAttribute("aria-label") || t.textContent).trim();
       const context = drawer.open
         ? $("panelTitle").textContent

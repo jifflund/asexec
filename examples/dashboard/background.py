@@ -24,16 +24,105 @@ RETRY_SECONDS = 600
 ACTOR = "AsExec"
 
 
+RESTARTED = "AsExec restarted before the promises were saved. Try again."
+KEEP_SECONDS = 7 * 86400
+
+
+def reason(exc):
+    known = isinstance(exc, RuleError)
+    return str(exc) if known else "Could not confirm. Reload and check history."
+
+
+def same_name(a, b):
+    return " ".join(str(a or "").split()).casefold() == " ".join(str(b or "").split()).casefold()
+
+
 class Jobs:
     """Run each slow action once, however often its caller asks."""
 
-    def __init__(self):
-        self.lock = threading.Lock()
+    def __init__(self, access, board):
+        self.lock = threading.RLock()
         self.jobs = {}
+        self.access = access
+        self.board = board
+        # New plans that are not saved yet. A restart cuts them short. The gateway continues them.
+        with access.db() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS import(id TEXT PRIMARY KEY, owner TEXT, channel TEXT,"
+                " via TEXT, action TEXT, began REAL, error TEXT)"
+            )
+            db.execute("DELETE FROM import WHERE began<?", (time.time() - KEEP_SECONDS,))
+            rows = db.execute("SELECT id,owner,channel,via,action,began,error FROM import")
+            rows = rows.fetchall()
+        self.cut = []
+        for key, owner, channel, via, action, began, error in rows:
+            future = Future()
+            future.set_exception(RuleError(error or RESTARTED))
+            job = dict(action=json.loads(action), future=future, account=None, owner=owner)
+            self.jobs[key] = dict(job, channel=channel, via=via, began=began)
+            if not error:
+                self.cut.append(self.jobs[key])
 
-    def start(self, account, action, work, owner=None):
-        key = digest([account, action["operationId"]])
+    def note(self, key, error=None, job=None):
+        """Keep an import on disk until it is saved, with the reason if it failed."""
+        with self.access.db() as db:
+            if job:
+                plan = json.dumps(job["action"])
+                db.execute(
+                    "INSERT OR REPLACE INTO import VALUES(?,?,?,?,?,?,NULL)",
+                    (key, job["owner"], job["channel"], job["via"], plan, job["began"]),
+                )
+            elif error:
+                db.execute("UPDATE import SET error=? WHERE id=?", (error, key))
+            else:
+                db.execute("DELETE FROM import WHERE id=?", (key,))
+
+    def busy(self, title):
+        """An import that has not finished already holds its name."""
         with self.lock:
+            return any(
+                j["action"]["kind"] == "addPlan"
+                and not j["future"].done()
+                and same_name(j["action"].get("title"), title)
+                for j in self.jobs.values()
+            )
+
+    def drop(self, owner, key=None, title=None):
+        """Forget failed imports: one that its owner removes, or any that a new try replaces."""
+        with self.lock:
+            gone = [
+                k
+                for k, j in self.jobs.items()
+                if j["action"]["kind"] == "addPlan"
+                and j["owner"] == owner
+                and j["future"].done()
+                and j["future"].exception()
+                and (k == key or (title and same_name(j["action"].get("title"), title)))
+            ]
+            for k in gone:
+                del self.jobs[k]
+                self.note(k)
+
+    def draft(self, owner, key):
+        """What someone typed for an import that failed, so they can try again."""
+        with self.lock:
+            job = self.jobs.get(key)
+        mine = job and job["owner"] == owner and job["action"]["kind"] == "addPlan"
+        return {k: job["action"].get(k) for k in ("title", "url", "source")} if mine else {}
+
+    def start(self, person, channel, action, work, began=None):
+        account, owner = person.account + channel, person.account
+        key = digest([account, action["operationId"]])
+        adding = action["kind"] == "addPlan"
+        with self.lock:
+            known = self.jobs.get(key)
+            # After a restart the same request simply starts again.
+            if adding and (not known or known["account"] is None):
+                require(
+                    not self.busy(action.get("title")),
+                    "An experiment with this name is being added. Choose another name.",
+                )
+                self.drop(owner, key=key, title=action.get("title"))
             # Forget old results. The register still recognises their operation IDs.
             for old in [k for k, j in self.jobs.items() if j["future"].done()][:-50]:
                 del self.jobs[old]
@@ -41,26 +130,23 @@ class Jobs:
             if job:
                 require(job["action"] == action, "Operation ID already used for different data.")
                 return key, job["future"]
-            if action["kind"] == "addPlan":
-                name = lambda a: str(a.get("title", "")).strip().casefold()  # noqa: E731
-                require(
-                    not any(
-                        j["action"]["kind"] == "addPlan"
-                        and not j["future"].done()
-                        and name(j["action"]) == name(action)
-                        for j in self.jobs.values()
-                    ),
-                    "An experiment with this name is being added. Choose another name.",
-                )
             future = Future()
-            self.jobs[key] = dict(
-                action=action, future=future, account=account, owner=owner, began=time.time()
-            )
+            job = dict(action=action, future=future, account=account, owner=owner)
+            job.update(channel=channel, via=person.via, began=began or time.time())
+            self.jobs[key] = job
+            if adding:
+                self.note(key, job=job)
 
         def run():
             try:
-                future.set_result(work())
+                result = work()
+                if adding:
+                    self.note(key)
+                future.set_result(result)
             except BaseException as exc:
+                # When the server stops, its model stops too. That is no failure of the plan.
+                if adding and not self.board.closing:
+                    self.note(key, error=reason(exc))
                 future.set_exception(exc)
 
         # A daemon thread lets the gateway stop during a draft. Nothing is saved until the end.
@@ -70,10 +156,7 @@ class Jobs:
     def find(self, account, key):
         with self.lock:
             job = self.jobs.get(key)
-        require(
-            job and job["account"] == account,
-            "The gateway restarted before the promises were saved. Try again.",
-        )
+        require(job and job["account"] == account, RESTARTED)
         return job["future"]
 
     def imports(self, owner):
@@ -95,13 +178,7 @@ class Jobs:
                 if failure and job["owner"] != owner:
                     continue
                 item.update(
-                    dict(run=job["future"].result())
-                    if not failure
-                    else dict(
-                        error=str(failure)
-                        if isinstance(failure, RuleError)
-                        else "Could not confirm. Reload and check history."
-                    )
+                    dict(error=reason(failure)) if failure else dict(run=job["future"].result())
                 )
             found.append(item)
         return found

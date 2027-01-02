@@ -195,10 +195,8 @@ Previous requests retain their original names in the signed data and history.
    trusted channel and runs
    `uv run python -m examples.dashboard.agent --workspace "$BOARD" approveKey "$KEY_ID"`.
    Use `revokeKey` with the same arguments to revoke. A replacement suspends
-   the previous key immediately and needs fresh approval. Historical decisions
-   remain available. Before recording a run, collect fresh signatures for affected decisions.
-   After that point earlier approvals cannot be replaced. An invalidated
-   prerequisite leaves the gates closed and its history available.
+   the previous key immediately and needs fresh approval.
+   [People and keys](#people-and-keys) says what each change does to signatures.
 4. On a trusted device, select your enrolled name, open your pending requests
    and choose your AsExec private file locally. The browser imports a signing
    key in memory and sends only signed decisions. Switching names or reloading
@@ -226,10 +224,20 @@ Previous requests retain their original names in the signed data and history.
 Enter one or more comma-separated **Titles**. Each title supports autocomplete. The signed request includes the full list.
 Open a person to change their name or titles, replace or revoke a public key,
 or delete their profile. A changed approved profile or replacement team key
-requires fresh administrator approval. Renaming does not transfer existing
-promise assignments. Review those promises before reassigning them.
-Revocation disables the key. Deletion also removes the person from the active
-list. People history and affected experiment records retain previous decisions.
+requires fresh administrator approval.
+
+| Change | Experiments before the run | Recorded runs |
+| --- | --- | --- |
+| New title | Signatures stay | Signatures stay |
+| Corrected name | Promises follow the new name and are signed again | Keep the old name and signatures |
+| New key, or person deleted | That person's signatures are needed again | Signatures stay |
+| Key revoked | That person's signatures no longer count | What was signed with that key no longer counts, so the run is not complete. What an Administrator signed for them stays |
+
+Revoke a key only if someone else may have used it. Otherwise replace it.
+
+If a signer leaves or loses their key after the run but before they sign their evidence, the blue button says
+**Sign for** that person. An Administrator signs with their own key and the run can finish.
+People history keeps every change with who and when.
 Deleting a profile does not erase the private key on the signer's device.
 
 ### Changes and history
@@ -237,10 +245,11 @@ Deleting a profile does not erase the private key on the signer's device.
 Open a row to add a comment, inspect every field or request deletion. Give
 a reason and choose an assigned signer. The row remains visible and blocks
 completion until the requester withdraws or the reviewer signs a decision.
-An approved deletion leaves a visible entry below the table. Adding, editing
-or deleting a promise creates a new register version. All promise signatures
-and evidence must be collected again. A corrected evidence entry invalidates
+If none of its signers has a key yet, the promise is deleted at once.
+A deleted promise stays listed below the table. Changing a promise clears the
+signatures and evidence of that promise only. Corrected evidence clears
 that row's evidence signatures. A comment changes no approvals.
+Declining asks why, so the next person knows what to fix.
 
 Use **Experiment history** to filter events or export the complete experiment JSON.
 **Edited & deleted** shows each change, its reason, who made it and when. The record contains signer
@@ -270,7 +279,8 @@ Canceling leaves the old register intact. The previous register stays in
 **Workspace activity** searches and exports actions across experiments. Each managed
 change saves server UTC time, account, operator, channel and action together
 with the new state. Approval to request signatures and each signed decision
-are separate events. Open Experiment history for before and after values, signature
+are separate events. Open Experiment history to read who did what, when and why, with the
+old and new text. Each full record has the before and after values, signature
 receipts, the assigned key, signing time and receipt time. Automatic checks
 identify their initiator. Older records retain their original metadata.
 The agent records rejected actions without saving the submitted payload.
@@ -360,7 +370,7 @@ review at each acceptance or decision.
 | result | id, outcome (fulfilled, violated, blocked or not verified), note, and reason for corrections |
 | beginPost | reference and finished (ISO 8601 timestamp with time zone) |
 | add, edit | text, names separated by commas, phase of approval, before or post, need, clauses separated by spaces, plus id and reason for edits |
-| delete | id, role (assigned name), reason |
+| delete | id, reason and role (the signer who must approve it, if one has a key) |
 | withdrawDelete | id |
 | comment | id, note |
 

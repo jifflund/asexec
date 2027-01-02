@@ -130,7 +130,13 @@ async function api(edit, route = "/runs") {
       body: edit ? JSON.stringify(edit) : undefined,
     });
     if (teamGateway && response.status === 401) {
-      location.replace("/");
+      // The sign-in page returns here afterwards. It must not wipe what someone typed.
+      if (!typing()) location.reload();
+      else
+        panelNotice(
+          "signedOut",
+          "Your sign-in ended, so this is not saved. Copy what you typed, then reload the page.",
+        );
       throw Error("Sign in again.");
     }
     const data = await response.json();
@@ -142,16 +148,27 @@ async function api(edit, route = "/runs") {
   }
 }
 const showingPeople = () => new URLSearchParams(location.search).get("view") === "people";
+// The address always names what is on screen, so Back, Forward and shared links work.
+let address = location.pathname + location.search;
+function showAddress(query, step) {
+  const next = location.pathname + query;
+  if (next !== location.pathname + location.search)
+    history[step ? "pushState" : "replaceState"](null, "", next);
+  address = next;
+}
 function switchPage(people) {
   if (busy) return;
   active = null;
-  if (people !== showingPeople()) {
-    history.pushState(null, "", location.pathname + (people ? "?view=people" : ""));
-  }
+  if (people !== showingPeople()) showAddress(people ? "?view=people" : "", true);
   refresh();
 }
 $("people").onclick = () => switchPage(true);
 window.onpopstate = () => {
+  if (typing()) {
+    history.pushState(null, "", address);
+    return panelNotice("unsaved", "Save or close this first. What you typed is not saved yet.");
+  }
+  address = location.pathname + location.search;
   drawer.close();
   active = null;
   refresh();
@@ -190,7 +207,7 @@ async function refresh(view) {
         ? JSON.parse(localStorage.getItem("asexec-v2") || "null") || structuredClone(preview)
         : await api();
     if (!preview && !managed) directoryUsers = await api(null, "/people").catch(() => []);
-    if (!showingPeople()) openRun(active?.id || wantedRun());
+    if (!showingPeople()) openRun(active?.id || wantedRun(), false);
   } catch (e) {
     syncState(false);
     runs = [];
@@ -203,16 +220,17 @@ async function refresh(view) {
     if (managed && !operator && !drawer.open) chooseOperator();
   }
 }
-function openRun(id) {
+function openRun(id, step = true) {
   const draft = imports.find((x) => x.id === id);
+  // A message about one experiment must not stay up over another.
+  if (active && active.id !== (draft?.run || id)) $("toast").hidden = true;
   active = runs.find((r) => r.id === (draft?.run || id));
   const waiting = !active && draft && !draft.run;
-  if (managed)
-    history.replaceState(
-      null,
-      "",
-      location.pathname + (active || waiting ? "?run=" + encodeURIComponent(active?.id || id) : ""),
-    );
+  if (managed) {
+    const shown = active || waiting;
+    showAddress(shown ? "?run=" + encodeURIComponent(active?.id || id) : "", step);
+    if (id && !shown) toast("That link opens no experiment here.");
+  }
   filter = "all";
   selection = 0;
   $("crumb").textContent = active?.title || (waiting ? draft.title : "");
@@ -262,7 +280,7 @@ function bindTable(render, pick) {
         ? active.rows.flatMap((p) => [p.id, ...p.signers.map((s) => s.name), ...(p.clauses || [])])
         : runs.map((r) => r.title),
   );
-  $("search").oninput = update;
+  $("search").oninput = $("search").onsearch = update;
   update();
   return update;
 }
@@ -372,20 +390,15 @@ function portfolio() {
         })
         .sort(compareRuns)
         .map(({ run: r, n }) => {
-          const initials = r.title
-            .split(/\s+/)
-            .slice(0, 2)
-            .map((x) => x[0])
-            .join("");
-          return `<tr tabindex="0" data-id="${escape(r.id)}"><td><div class="flex"><div class="portrait">${escape(initials)}</div>
+          return `<tr tabindex="0" data-id="${escape(r.id)}"><td><div class="flex"><div class="portrait">${escape(initials(r.title))}</div>
         <div class="clip"><div class="name">${escape(r.title)}</div>${sub("Register v" + r.version + " · " + r.rows.length + (r.rows.length === 1 ? " promise" : " promises") + (r.imported ? " · Imported" : managed && !r.managed ? " · Archive" : r.simulationComplete ? " · Simulation verified" : r.managed ? " · " + (r.deletedBy ? "Deleted by " + displayActor(r.deletedBy.actor) + " · " + date(r.deletedBy.at) + " UTC" : r.notice) : r.demo ? " · Simulation" : " · " + r.id.slice(0, 8)))}</div></div></td>
-        <td>${pill(["pre", "closed"].includes(stage(r)) ? "good" : "wait", status(r))}</td>
+        <td>${r.archived ? pill("neutral", "Deleted") : pill(["pre", "closed"].includes(stage(r)) ? "good" : "wait", status(r))}</td>
         <td>${flag(r.pre)}${r.readyCheck && r.pre ? sub(date(r.readyCheck)) : ""}</td><td>${flag(r.post, !r.finished)}</td>
         <td>${n} / ${r.rows.length}<div class="bar"><div style="width:${(100 * n) / (r.rows.length || 1)}%"></div></div></td>
         <td>${date(r.read)}${r.finished ? sub("End " + date(r.finished)) : ""}</td><td class="arrow">›</td></tr>`;
         }),
     ],
-    openRun,
+    (id) => openRun(id),
   );
   $("scope").onchange = () => {
     noteInteraction("Filter experiments · " + $("scope").selectedOptions[0].text);
@@ -453,11 +466,13 @@ function signerDecision(row, s, result) {
       ? simulated
         ? "Simulated"
         : "Signed"
-      : !result && s.status === "stale"
-        ? "Re-sign"
-        : !result && s.status === "unknown"
-          ? "Unverified"
-          : "Pending";
+      : active.managed && !active.imported && !hasKey(s.name)
+        ? "No key"
+        : !result && s.status === "stale"
+          ? "Re-sign"
+          : !result && s.status === "unknown"
+            ? "Unverified"
+            : "Pending";
   return { time, signed, declined, label, simulated };
 }
 function signedBy(s, result) {
@@ -757,7 +772,7 @@ function detail() {
         <thead><tr>${sortHeaders(columns, sort)}<th></th></tr></thead>
         <tbody id="body"></tbody></table></div>
         <div class="historyline"><button id="changes">Edited &amp; deleted (${r.history.length})</button>
-        <span class="clip">${escape(r.history.length ? lastChange(r.history.at(-1)) : "No changes to this register")}</span><span class="space"></span>
+        <span class="clip">${escape(r.history.length ? lastChange(r.history.at(-1)) : "No promise edited or deleted")}</span><span class="space"></span>
         <span class="clip">Checked ${date(r.checked)} UTC</span><button id="checks">Check details ›</button></div></div>
         <div id="log">${[...r.history]
           .reverse()
@@ -776,14 +791,13 @@ function detail() {
           (p) =>
             match[filter](p) &&
             [
-              p.id,
+              // Every word on the row counts, such as Declined or Before run.
+              registerRow(p, day).replace(/<[^>]*>/g, " "),
               p.text,
-              p.summary,
               p.note,
               p.need,
-              p.outcome,
               ...(p.clauses || []).flatMap((k) => [k, r.sources?.[k]]),
-              ...p.signers.map((s) => s.name),
+              ...p.signers.flatMap((s) => [s.name, signedBy(s, false), signedBy(s, true)]),
             ]
               .join(" ")
               .toLowerCase()
@@ -1075,17 +1089,35 @@ function panel(title, content, actions = "", showIdentity = true) {
   seen = active?.revision;
   turn++;
   drawer.innerHTML = `<div class="panelhead"><h2 id="panelTitle">${escape(title)}</h2><span class="space"></span>${closeBtn}</div>
-        <div class="panelbody">${managed && operator && showIdentity ? sub(actingAs() + (teamGateway ? " · authenticated" : " · self-reported")) : ""}${content}</div>${actions ? '<div class="panelend">' + actions + "</div>" : ""}`;
+        <div class="panelbody">${managed && operator && showIdentity ? sub(actingAs() + (teamGateway ? "" : " · self-reported")) : ""}${content}</div>${actions ? '<div class="panelend">' + actions + "</div>" : ""}`;
   $("close").onclick = () => drawer.close();
   if (managed && !operator) {
     $("close").hidden = true;
     drawer.oncancel = (e) => e.preventDefault();
-  } else drawer.oncancel = null;
+  } else
+    drawer.oncancel = (e) => {
+      if (!typing() || $("unsaved")) return;
+      e.preventDefault();
+      panelNotice("unsaved", "Press Esc again to close. What you typed is not saved.");
+    };
   setPanelKeys();
   if (!drawer.open) drawer.showModal();
   $("close").focus();
 }
 let typed = false;
+const typing = () => drawer.open && typed;
+addEventListener("beforeunload", (e) => typing() && e.preventDefault());
+// One line at the top of the open panel. Everything typed stays.
+function panelNotice(id, text) {
+  if (!$(id)) {
+    const notice = document.createElement("div");
+    notice.id = id;
+    notice.className = "agent-progress";
+    notice.setAttribute("role", "status");
+    drawer.querySelector(".panelhead").after(notice);
+  }
+  $(id).textContent = text;
+}
 let reading = null; // The promise shown in a panel without anything to fill in.
 let seen; // What was saved when this panel opened. A save is judged against that.
 let turn = 0; // Counts the panels, so a slow answer never opens one you have left.
@@ -1122,21 +1154,34 @@ function changedBy(c) {
 }
 const dueLabel = (phase) =>
   ({ approval: "Approval before run", before: "Before run", post: "After run" })[phase] || phase;
+const lines = (text) => `<p class="lines">${escape(displayText(text))}</p>`;
+// Long texts often differ in one line. Mark the lines that are only in this one.
+function marked(text, other, tag) {
+  const known = new Set(displayText(other).split("\n"));
+  const mark = (x) => (known.has(x) ? escape(x) : `<${tag}>${escape(x)}</${tag}>`);
+  return `<p class="lines">${displayText(text).split("\n").map(mark).join("\n")}</p>`;
+}
+const wasNow = (name, was, now = "") =>
+  `<h3>${name}</h3>` +
+  (was
+    ? sub("Was") + marked(was, now, "del") + sub("Now") + marked(now || "None", was, "mark")
+    : lines(now));
+const promiseFacts = {
+  Title: (p) => p.summary,
+  Promise: (p) => p.text || p.commitment,
+  Signers: (p) => (p.names || p.actors || (p.signers || []).map((s) => s.name)).join(", "),
+  Proof: (p) => p.need,
+  "Proof due": (p) => p.phase && dueLabel(p.phase),
+  Source: (p) => (p.clauses || []).join(", "),
+  Outcome: (p) => outcomes[p.outcome] || p.outcome,
+  Evidence: (p) => p.note,
+};
 // Only what changed, so a new signer is not hidden between two identical texts.
-function changedFields(c) {
-  return [
-    ["Title", c.original?.summary, c.after.summary],
-    ["Promise", c.text, c.after.text],
-    ["Signers", c.owners, c.after.names.join(", ")],
-    ["Proof", c.need, c.after.need],
-    ["Proof due", dueLabel(c.phase), dueLabel(c.after.phase)],
-    ["Source", (c.original?.clauses || []).join(", "), c.after.clauses.join(", ")],
-  ]
-    .filter(([, was, now]) => (was || "") !== (now || ""))
-    .map(
-      ([name, was, now]) =>
-        `<h3>${name}</h3><p class="sub">Was</p><p class="lines">${escape(was || "None")}</p><p class="sub">Now</p><p class="lines">${escape(now || "None")}</p>`,
-    )
+function changedFields(was, now) {
+  return Object.entries(promiseFacts)
+    .map(([name, read]) => [name, (was && read(was)) || "", (now && read(now)) || ""])
+    .filter(([, a, b]) => a !== b)
+    .map(([name, a, b]) => (now ? wasNow(name, a, b) : wasNow(name, "", a)))
     .join("");
 }
 function changes() {
@@ -1146,11 +1191,14 @@ function changes() {
       .reverse()
       .map(
         (c) => `<section>
-        <div class="flex">${pill(c.new === null ? "bad" : "before", c.id + (c.new === null ? " deleted" : " edited"))}<time>${date(c.at)} UTC</time></div>
+        <div class="flex">${pill(c.new === null ? "bad" : "before", c.id + (c.new === null ? " deleted" : " edited"))}<time>${stamp(c.at)}</time></div>
         <p>${escape(changedBy(c))}</p><p class="sub">${escape(c.reason)}</p><br>
         ${
           c.after
-            ? changedFields(c)
+            ? changedFields(
+                { ...c.original, signers: null, note: "", outcome: "", ...c, names: [c.owners] },
+                c.after,
+              )
             : `<h3>${c.new === null ? "Deleted" : "Previous"} promise · ${escape(c.owners)}</h3><p class="lines">${escape(c.text)}</p>
         ${c.need ? sub(dueLabel(c.phase) + " · " + c.need) : ""}
         ${c.new ? '<br><h3>Replacement</h3><p class="lines">' + escape(c.new) + "</p>" : ""}`
@@ -1158,7 +1206,8 @@ function changes() {
         ${c.original ? "<details><summary>Prior signatures and evidence</summary>" + signatures(c.original) + "<p>" + escape(c.original.note) + "</p></details>" : ""}
         </section>`,
       )
-      .join("") || "No edits or deletions recorded.",
+      .join("") ||
+      "<p>No promise was edited or deleted. Changes to the whole plan are in Experiment history.</p>",
     '<button id="seeHistory">Experiment history</button>',
   );
   $("seeHistory").onclick = () => timeline();
@@ -1222,9 +1271,7 @@ function signatures(row) {
 
 const stamp = (t) =>
   t && Number.isFinite(Date.parse(t))
-    ? (/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(t) ? t : new Date(t).toISOString())
-        .replace("T", " ")
-        .replace("Z", " UTC")
+    ? date(t) + ":" + String(new Date(t).getUTCSeconds()).padStart(2, "0") + " UTC"
     : "Not recorded";
 const button = (id, label, cls = "") =>
   `<button id="${id}" class="${cls}">${escape(label)}</button>`;
@@ -1250,6 +1297,78 @@ function record(p) {
     <p>${escape(describe(p.note || "No evidence recorded"))}</p>
     ${p.signers.map((s) => when(signerDecision(p, s, true).label, signedBy(s, true) || personLabel(s.name, p), s.resultAt)).join("")}</section>`;
 }
+// The promises before or after an entry, by ID. An old import saved a single one.
+function promisesOf(e, side) {
+  const rows = e[side];
+  if (!rows || typeof rows !== "object") return {};
+  return "signers" in rows || "commitment" in rows ? { [e.id || rows.id]: rows } : rows;
+}
+// What an entry changed, in words.
+function eventChanges(e) {
+  const was = promisesOf(e, "before"),
+    now = promisesOf(e, "after");
+  const signed = (p) => (p?.signers || []).filter((s) => s.status === "approved" || s.resultAt);
+  const still = (p, s) =>
+    (p?.signers || []).some(
+      (x) =>
+        x.name === s.name &&
+        (s.status !== "approved" || x.status === "approved") &&
+        (!s.resultAt || x.resultAt),
+    );
+  const found = [...new Set([...Object.keys(was), ...Object.keys(now)])]
+    .map((id) => {
+      const lost = now[id] ? signed(was[id]).filter((s) => !still(now[id], s)) : [];
+      const body =
+        changedFields(was[id], now[id]) +
+        (lost.length ? "<h3>Must sign again</h3>" + lines(lost.map((s) => s.name).join(", ")) : "");
+      return [id, !was[id] ? "added" : now[id] ? "changed" : "deleted", body];
+    })
+    .filter(([, , body]) => body);
+  const fold = (title, body) => `<details><summary>${escape(title)}</summary>${body}</details>`;
+  const counts = ["added", "changed", "deleted"]
+    .map((what) => [count(found, (x) => x[1] === what), what])
+    .filter(([n]) => n)
+    .map((x) => x.join(" "));
+  const text = (t) => [...new Set((t || "").split("\n").map((x) => x.trim()))].filter(Boolean);
+  const before = text(e.previousSource),
+    after = text(e.source);
+  const gone = before.filter((x) => !after.includes(x)),
+    fresh = after.filter((x) => !before.includes(x));
+  return (
+    (e.previousTitle && e.previousTitle !== e.title
+      ? wasNow("Experiment name", e.previousTitle, e.title)
+      : "") +
+    (e.previousNote ? wasNow("Comment", e.previousNote, e.note || "Deleted") : "") +
+    (e.kind === "beginPost" && e.runRecord
+      ? lines("Run ended " + stamp(e.runRecord.finished))
+      : "") +
+    (before.length && (gone.length || fresh.length)
+      ? fold("Plan text", wasNow("Changed lines", gone.join("\n"), fresh.join("\n")))
+      : "") +
+    (found.length > 1
+      ? fold(
+          "Promises: " + counts.join(", "),
+          found.map((x) => fold(x[0] + " " + x[1], x[2])).join(""),
+        )
+      : found.map((x) => x[2]).join(""))
+  );
+}
+// One save can leave two entries. Show what the person did, and keep both in its full record.
+function saves(events) {
+  const beside = { decide: "decision", approval: "request" };
+  const key = (e, kind) => [e.at, e.actor, kind].join("|");
+  const mains = new Map(events.map((e) => [key(e, e.kind), [e]]));
+  const rest = events.filter((e) => {
+    const main = mains.get(key(e, beside[e.kind]));
+    if (main) main.push(e);
+    return !main;
+  });
+  return rest.map((e) => (mains.get(key(e, e.kind))[0] === e ? mains.get(key(e, e.kind)) : [e]));
+}
+const typedReason = [
+  ...["edit", "delete", "result", "deleteEvidence", "archive", "restore", "updatePlan"],
+  ...["editComment", "deleteComment"],
+];
 function timeline(id) {
   const r = active,
     all = [...r.events].reverse();
@@ -1264,26 +1383,33 @@ function timeline(id) {
       button("seeChanges", "Edited & deleted") +
       (id ? button("allEvents", "Experiment history") : ""),
   );
+  const entries = saves(events).map((all) => {
+    const row = document.createElement("div");
+    row.innerHTML = `<div class="event"><time>${escape(stamp(all[0].at))}</time><p><b>${escape(displayText(all[0].message))}</b></p>
+      <small>${escape(displayText(all[0].identity || (all[0].actor ? activityLabel(all[0]) : "Imported activity")))}</small>
+      ${all[0].reason ? "<p>" + (typedReason.includes(all[0].kind) ? "Why: " : "") + escape(displayText(all[0].reason)) + "</p>" : ""}
+      ${all.map(eventChanges).join("")}
+      ${jsonBlock("Full record" + (all[0].seq ? " · " + all.map((e) => "#" + e.seq).join(", ") : ""), all.length > 1 ? all : all[0])}</div>`;
+    const shown = row.cloneNode(true);
+    shown.querySelectorAll("pre").forEach((x) => x.remove());
+    const ids = all.flatMap((e) => [e.id, ...(e.ids || [])]).filter(Boolean);
+    return { row: row.firstChild, ids, text: shown.textContent.toLowerCase() };
+  });
+  // Search what each entry says, not its hidden record. P1 is one promise, never P10.
   const draw = () => {
-    const q = $("eventSearch").value.toLowerCase();
-    $("entries").innerHTML =
-      events
-        .filter((e) =>
-          (displayText(JSON.stringify(e)) + activityLabel(e)).toLowerCase().includes(q),
-        )
-        .map(
-          (e) =>
-            `<div class="event"><time>${escape(stamp(e.at))}</time><p>${escape(displayText(e.message))}</p>
-      <small>${escape(displayText(e.identity || (e.actor ? activityLabel(e) : "Imported activity")))}${e.seq ? " · #" + e.seq : ""}</small>
-      ${e.reason ? "<p>" + escape(displayText(e.reason)) + "</p>" : ""}
-      ${e.kind ? jsonBlock("Full record · before and after", e) : jsonBlock("Source details", e)}</div>`,
-        )
-        .join("") || "No matching events.";
+    const q = $("eventSearch").value.trim().toLowerCase();
+    const exact = /^[a-z]+\d+$/.test(q) && new RegExp("\\b" + q + "\\b");
+    const found = entries.filter(({ ids, text }) =>
+      exact ? exact.test(text) || ids.some((x) => x.toLowerCase() === q) : text.includes(q),
+    );
+    $("entries").replaceChildren(
+      ...(found.length ? found.map((x) => x.row) : ["No matching events."]),
+    );
   };
   draw();
   choices(
     "eventSearch",
-    events.flatMap((e) => [e.id, displayActor(e.actor), e.kind, ...(e.ids || [])]),
+    events.flatMap((e) => [e.id, displayActor(e.actor), ...(e.ids || [])]),
   );
   $("eventSearch").oninput = () => {
     draw();
@@ -1384,7 +1510,7 @@ function recordDetails(p) {
         : ""
     }
     </section>
-    <section>${editable ? button("comment", "Comment") : ""} ${button("rowHistory", "Promise history")}
+    <section>${(teamGateway ? !active.archived : editable) ? button("comment", "Comment") : ""} ${button("rowHistory", "Promise history")}
     ${(active.currentComments || active.events)
       .filter((e) => e.id === p.id && (!e.kind || e.kind === "comment"))
       .map(
@@ -1509,11 +1635,7 @@ const wasDeclined = (p) =>
 function asksMe(p) {
   const req = active.managed && requestFor(p);
   return Boolean(
-    req &&
-      !p.deletion &&
-      !wasDeclined(p) &&
-      needsMySignature(p) &&
-      req.names.includes(operator),
+    req && !p.deletion && !wasDeclined(p) && needsMySignature(p) && req.names.includes(operator),
   );
 }
 function inspect(p) {
@@ -1534,8 +1656,23 @@ function inspect(p) {
   const pending = d
     ? `<section><h3>Deletion pending · ${escape(personLabel(d.role, p))}</h3><p>${escape(d.reason)}</p>${when("Requested", d.actor, d.at)}
     ${active.demo && !active.managed ? '<p class="sub">Review as ' + escape(personLabel(d.role, p)) + ' in this simulation.</p><div class="actions">' + button("approveDelete", "Approve deletion", "danger") + button("declineDelete", "Decline") + "</div>" : active.managed ? "" : "<p>Waiting for the assigned signer’s local approval.</p>"}
-    ${button("withdrawDelete", "Withdraw request")}</section>`
+    ${active.archived ? "" : button("withdrawDelete", "Withdraw request")}</section>`
     : "";
+  // Who said no, when and why, so someone can fix it.
+  const refusals = p.signers
+    .flatMap((s) => [
+      s.status === "rejected" && ["Promise declined by", s, s.at],
+      s.resultAt && !s.result && ["Evidence declined by", s, s.resultAt],
+    ])
+    .filter(Boolean)
+    .map(
+      ([title, s, at]) =>
+        '<p class="alert">' +
+        escape(title + " " + personLabel(s.name, p) + " · " + stamp(at)) +
+        (s.declined ? "<br>Why: " + escape(s.declined) : "") +
+        "</p>",
+    )
+    .join("");
   const extra = active.managed
     ? '<details id="reviewDetails"><summary>More details</summary>' +
       recordDetails(p) +
@@ -1546,13 +1683,7 @@ function inspect(p) {
     promiseCard(
       { ...p, text: draft?.promise || p.text, need: draft?.need || p.need },
       p.summary,
-      (declined
-        ? '<p class="alert">' +
-          (p.signers.some((s) => s.status === "rejected")
-            ? "Promise declined"
-            : "Evidence declined") +
-          "</p>"
-        : "") +
+      (declined ? refusals : "") +
         (p.note
           ? "<h3>Evidence</h3><p>" +
             escape(describe(p.note)) +
@@ -1563,7 +1694,7 @@ function inspect(p) {
       pending +
       extra +
       errors(),
-    (d && active.managed
+    (d && active.managed && !active.archived
       ? button("decideDelete", d.role === operator ? "Review deletion" : "View request", "primary")
       : "") +
       editControls(p) +
@@ -1737,6 +1868,17 @@ function requestForm(p) {
   );
 }
 function deleteForm(p) {
+  const able = p.signers.filter((s) => hasKey(s.name));
+  if (active.managed && !able.length)
+    return form(
+      p,
+      "Delete · " + p.id,
+      promiseFields(p) +
+        area("reason", "Why should this promise be removed?") +
+        '<p class="sub">No signer of this promise has a key, so nobody has to approve. It is deleted at once and stays in history.</p>',
+      "Delete promise",
+      () => ({ kind: "delete", reason: $("reason").value }),
+    );
   form(
     p,
     "Request deletion · " + p.id,
@@ -1744,7 +1886,7 @@ function deleteForm(p) {
       options(
         "reviewer",
         "Approval required from",
-        p.signers.map((s) => [s.name, personLabel(s.name, p)]),
+        (active.managed ? able : p.signers).map((s) => [s.name, personLabel(s.name, p)]),
       ) +
       area("reason", "Why should this promise be removed?") +
       '<p class="sub">The promise stays visible and completion is blocked until review. Approved deletions stay in history.</p>',
@@ -1837,7 +1979,6 @@ const commands = {
   A: "Workspace activity",
   I: "Switch person",
   W: "Follow Next on the experiment or review summary",
-  "1–4": "All, before run, after run, open in legacy registers",
   "+ or N": "Add a promise (Shift and = on a US keyboard)",
   E: "Edit a promise or person",
   F: "Record evidence",
@@ -1853,12 +1994,11 @@ const commands = {
   H: "Experiment history or People history",
   T: "Edited and deleted",
   K: "Check details",
-  G: "Open Google Doc or generate a key pair on People",
+  G: "Open Google Doc",
   X: "Experiments",
   "Ctrl / ⌘ + Enter": "Submit form",
   B: "Experiments",
   P: "People & keys",
-  U: "Upload your public key from People & keys",
   "Shift + R": "Refresh",
   Esc: "Close or leave search",
   "Tab / Shift + Tab": "Focus any control",
@@ -1872,7 +2012,10 @@ $("refresh").before(help);
 help.onclick = () =>
   panel(
     "Keyboard shortcuts",
-    Object.entries(commands)
+    [
+      ...Object.entries(commands),
+      ...(keysHere ? [] : [["U, G on People", "Upload a public key, generate a key pair"]]),
+    ]
       .map(([key, v]) => `<div class="keyline"><span>${v}</span><kbd>${key}</kbd></div>`)
       .join(""),
   );
@@ -1885,7 +2028,17 @@ document.addEventListener("keydown", (e) => {
   const key = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey) {
     if (!e.repeat && key === "enter" && drawer.open) {
-      const save = drawer.querySelector("#save:not([hidden]), #updateSource:not([hidden])");
+      // Every form that is filled in. Signing always takes its own click or letter.
+      const save = [
+        "save",
+        "updateSource",
+        "extractPlan",
+        "beginPost",
+        "requestBatch",
+        "confirmKey",
+      ]
+        .map($)
+        .find((b) => b && !b.hidden);
       if (shortcutVisible(save)) {
         e.preventDefault();
         save.click();
@@ -1899,6 +2052,11 @@ document.addEventListener("keydown", (e) => {
   ) {
     clearPrefix();
     if (key === "escape" && !drawer.open) {
+      if (e.target.type === "search" && e.target.value) {
+        e.preventDefault();
+        e.target.value = "";
+        e.target.dispatchEvent(new Event("input"));
+      }
       e.target.blur();
       hover.hidden = true;
     }
@@ -2001,4 +2159,6 @@ document.addEventListener("keydown", (e) => {
     if (c) $(c)?.click();
   }
 });
-refresh();
+const switched = sessionStorage.getItem("asexec-switched");
+sessionStorage.removeItem("asexec-switched");
+refresh().then(() => switched && toast(switched));

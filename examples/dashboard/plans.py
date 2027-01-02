@@ -1,5 +1,6 @@
 """Source passages and revision-guarded publication of accepted register snapshots."""
 
+import difflib
 import re
 
 from examples.google_docs_demo import docs, google
@@ -29,6 +30,21 @@ def passages(plan):
         for key in set(re.findall(r"\bC\d+\b", line)) - result.keys():
             result[key] = line
     return result
+
+
+def moved(was, now):
+    """Where each numbered line of a plan went. Lines that were reworded in place stay cited."""
+    a, b = was.splitlines(), now.splitlines()
+    places = {}
+    for what, i, j, k, m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        for n in range(i, j):
+            same = what == "equal" or (what == "replace" and j - i == m - k)
+            places[f"L{n + 1}"] = f"L{k + n - i + 1}" if same else None
+    return places
+
+
+def place(key):
+    return "line " + key[1:] if key.startswith("L") else key
 
 
 def original(text, receipts):

@@ -37,7 +37,7 @@ grant_codes() { # NAME DIRECTORY
     local new
     new=$(mktemp -d "$2/.codes.XXXXXXXX")
     team grant "$1" --out "$new/browser.code" >/dev/null
-    team grant "$1" --out "$new/agent.code" >/dev/null
+    team grant "$1" --out "$new/agent.code" --agent >/dev/null
     printf '%s\n' "$1" >"$new/name"
     mv -f "$new/browser.code" "$new/agent.code" "$new/name" "$2/"
     rmdir "$new"
@@ -109,8 +109,13 @@ print(json.dumps(dict(type="http", url=sys.argv[1], headersHelper=shlex.join(sys
     stop)
         running || { echo 'Not running.'; exit; }
         kill "$(<"$base/server.pid")"
-        for _ in $(seq 60); do running || break; sleep 0.25; done
-        ! running || fail 'The gateway is still finishing an action. Try again shortly.'
+        # It saves what it was asked to save first. Checking evidence can take a minute.
+        for i in $(seq 400); do
+            running || break
+            [[ "$i" != 20 ]] || echo 'Finishing the last save…'
+            sleep 0.25
+        done
+        ! running || fail 'It is still saving. Run the same command again in a minute.'
         rm "$base/server.pid"
         echo 'Stopped.'
         ;;
@@ -136,7 +141,9 @@ print(json.dumps(dict(type="http", url=sys.argv[1], headersHelper=shlex.join(sys
         ;;
     renew)
         [[ -f "$workspace/storage.json" ]] || fail 'Run bash scripts/claude.sh setup first.'
-        name=$(cat "$base/name" 2>/dev/null || true)
+        # Ask the register first, so a corrected name stays corrected.
+        name=$([[ ! -f "$base/browser.code" ]] || team whose "$base/browser.code")
+        [[ -n "$name" ]] || name=$(cat "$base/name" 2>/dev/null || true)
         [[ -n "$name" || ! -d "$workspace/fake-signers" ]] || name='Fake Experiment Lead'
         [[ -n "$name" ]] || fail "Write your name in $base/name, then try again."
         grant_codes "$name" "$base"

@@ -165,6 +165,8 @@ def check(base, url):
             assert not p.locator("#allPending select,#signAll,#kit,#demoSigner").count()
             c("#approveOne" if choice == "approve" else "#declineOne")
             if choice == "decline":
+                fill("#declineReason", "Not what we agreed")
+                c("#declineOne")
                 w("#reviewSummary")
                 close()
             hidden()
@@ -581,12 +583,18 @@ def check(base, url):
             c("#nextTask")
             w("#approveOne")
             c("#declineOne")
+            # Nothing is declined until it says why.
+            c("#declineOne")
+            w('#error:has-text("Say why")')
+            fill("#declineReason", "Opening time is missing")
+            c("#declineOne")
             w('#panelTitle:has-text("2 of 2")')
             close()
             # P3 can still be signed, so that comes before the declined P2.
             next_action("Sign 1 promise")
             row(2)
-            assert "Promise declined" in p.inner_text("dialog")
+            said = p.inner_text("dialog")
+            assert "Promise declined by" in said and "Why: Opening time is missing" in said
             c("#request")
             c("#requestBatch")
             w("#approveOne")
@@ -805,7 +813,7 @@ def check(base, url):
             assert all(e["actor"] and e["at"] and e["action"] for e in log)
             close()
             agent("revokeKey", kid)
-            w("text=Re-sign", strict=False, timeout=10000)
+            w("text=No key", strict=False, timeout=10000)
             assert not p.evaluate("active.pre || active.post")
             c("#people")
             fill("#search", "Morgan")

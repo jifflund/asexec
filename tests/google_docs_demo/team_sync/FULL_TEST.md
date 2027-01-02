@@ -74,7 +74,8 @@ evidence and correction.
 
 1. **Database.** Open the register file directly, not through the server. The change is there.
 2. **MCP.** Read it with a different person's access code. It matches the database.
-3. **Dashboard.** Read the visible page in a different browser session. It matches too.
+3. **Dashboard.** Read the visible page in a different browser session. It matches too, without a
+   reload, also while a filter or a search is in use. The row you chose stays chosen.
 4. **History.** There are new entries for this action and only this action. Each one shows
    **who** did it, **what** they did, and the **date and time** in UTC. The time falls between
    the start and end of the action. The entry says whether it came from the dashboard or MCP.
@@ -103,6 +104,8 @@ Must be true:
 - The same name again is refused, in both.
 - A title changed in one shows in the other. **People history** shows each change, who and when.
 - A person removed in one is gone in the other. People history still shows them.
+- With **Admin: Off** you can change your own name, title and key, and nobody else's.
+- An agent's code opens MCP and is refused by the dashboard, which says so.
 
 Don't be fooled by: a key file that does not match the public key in the register. Compare the
 key IDs. Search the database, the page, the MCP replies and the server log for the private key.
@@ -122,6 +125,10 @@ Must be true:
 - The saved plan text is the same as the Doc, word for word.
 - A name already in use is refused at once, before any drafting, whatever its capital letters.
 - The same Doc under a new name makes a separate experiment.
+- Restart the server while two are importing, one from each side. The restart is quick. Both carry
+  on by themselves and are saved once. The waiting agent only has to repeat its call.
+- Stop the model while one is importing. It shows as failed, with the reason, only to whoever
+  started it. **Try again** has the name and plan filled in. **Remove** makes it go away for good.
 
 Don't be fooled by: an import that saves the link instead of the plan, or stops halfway and
 saves a few promises.
@@ -183,6 +190,7 @@ Do this after signing, so a wrong reset is visible.
 | Ask to delete it, then decline | It stays |
 | Ask to delete it, then withdraw | It stays |
 | Ask to delete it, then approve | It is gone from the list. **Edited & deleted** keeps its text, reason, who and when |
+| Delete a promise whose signers have no key | It is gone at once. Nobody has to approve what nobody could sign |
 | Add, change and remove a comment | Each is in history with who and when. No signature changes |
 
 Every one of these can be done completely in the dashboard and completely over MCP.
@@ -198,6 +206,12 @@ Every one of these can be done completely in the dashboard and completely over M
 | Comments while he only reads a promise | The comment appears by itself. What he had open stays open |
 | Edits another promise after he read a request | He can still sign what he read |
 | Edits other promises while one waits to be deleted | She can. Only the promise that may be deleted is on hold |
+
+**One person, two windows.** Switch to Mary in one window while John is typing in another.
+
+Must be true: the other window says it now acts as Mary and keeps what was typed until the page
+is reloaded. Nothing is ever saved under the wrong name. Back and Forward move between the list,
+experiments and steps, and never throw away typed text.
 
 ### 9 · Add evidence without waiting
 
@@ -229,7 +243,8 @@ Must be true:
 - The page says who you are now. The switch is recorded with who really signed in.
 - Their promises are marked as theirs and come first. John's are not.
 - They can sign theirs, decline one, add evidence and correct evidence.
-- A declined promise shows as declined to everyone, and it can be edited and signed again.
+- Declining asks why. The promise shows as declined to everyone, with who, when and the reason, in
+  the dashboard and over MCP. It can be edited and signed again.
 - Nobody can sign as someone else without Administrator.
 
 ### 11 · Sign for others as Administrator
@@ -241,7 +256,7 @@ Must be true:
 Must be true:
 
 - With **Admin: Off** there is no Sign for button, and the server refuses it too.
-- History says "John Smith, as Administrator, signed for Fake CEO", with the time.
+- History says "John Smith, as Administrator, signed the promise for Fake CEO", with the time.
 - The promise shows it as well. It never looks as if the other person signed.
 - It is John's key on the signature, not theirs.
 
@@ -294,7 +309,10 @@ Read all of it, not a sample.
 
 - Every entry in the database is on the screen and in MCP, in the same order, with who, what,
   date, time and dashboard or MCP. Nothing is extra and nothing is missing.
-- The same is true for each promise's own history, People history and Workspace activity.
+- On screen each entry is a plain sentence with the old and new text below it. The lines that
+  changed are marked. Entries of one save are shown as one, with all their numbers.
+- The same is true for each promise's own history, People history and Workspace activity. Clicks
+  and reads only show there when asked for.
 - One change has one time: in the history, in **Edited & deleted** and on the promise itself.
 - Count the actions this test took. Every one has its entry, including the refused ones.
 - The short history an agent reads says who, what, when, from where and why, with the old and new
@@ -308,6 +326,29 @@ Read all of it, not a sample.
 Delete it with a reason, find it under Deleted, and restore it. Its signatures and history are
 unchanged. Both actions show who and when, and the Deleted list does too. Its name can be reused
 while it is deleted. It cannot be restored beside a new experiment with that name.
+
+### 19 · People change afterwards
+
+Do this last, on the finished experiments and on one that has no run yet.
+
+| Change | Open experiments | Finished experiments |
+| --- | --- | --- |
+| New title | Signatures stay | Still **All done** |
+| Corrected name | Their promises show the new name and need signing again | Still **All done**, with the name they signed with |
+| New key | Their signatures are needed again | Still **All done** |
+| Person deleted | Their promises need a new signer | Still **All done** |
+| Key revoked | Every signature made with that key stops counting | No longer complete if that key signed it, and it says why. What an Administrator signed for that person still counts |
+
+Must be true both ways, and each change is in People history with who, what and when. After a
+corrected name the person's own sign-in still works and shows the new name.
+
+Then the hard case. Record a run, and let one signer leave before they signed their evidence.
+
+- [ ] The list says **No key** for that person, and the page says an Administrator must sign for them.
+- [ ] The blue button says **Sign for** that person and opens the signature in one click.
+- [ ] The person who left can no longer sign, not even with their old key and code.
+- [ ] After the Administrator signs, the run is **All done**, and history says who signed for whom.
+- [ ] A message about one experiment never stays on screen over another experiment.
 
 ## Read the promises like a skeptic
 

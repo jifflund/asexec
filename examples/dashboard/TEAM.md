@@ -29,7 +29,7 @@ asexec_team() {
 }
 asexec_team init --practice
 asexec_team grant "Fake CEO" --out "$BOARD/browser.code"
-asexec_team grant "Planning agent" --out "$BOARD/agent.code"
+asexec_team grant "Planning agent" --out "$BOARD/agent.code" --agent
 asexec_team serve
 ```
 
@@ -203,12 +203,13 @@ key file when they sign. The file is read in their browser and is not uploaded.
 ### Invite the team
 
 For each person, use their registered signing name. Issue a distinct code
-for each person and agent. Granting access and approving a public key are
-different actions. Transfer each code using your private secret-sharing channel.
+for each person and agent. With `--agent` a code opens MCP but not the dashboard, so an
+agent can never click a person's **Sign** button with it. Granting access and approving a
+public key are different actions. Transfer each code using your private secret-sharing channel.
 
 ```sh
 asexec_team grant "Kai Morgan" --out "$BOARD/kai.code" --days 30
-asexec_team grant "Lab agent" --out "$BOARD/lab.code" --days 7
+asexec_team grant "Lab agent" --out "$BOARD/lab.code" --days 7 --agent
 asexec_team members
 asexec_team serve --origin https://asexec.internal.example
 ```
@@ -230,7 +231,7 @@ approval. Private signing keys stay on the signer's device. Approved
 administrators can explicitly **Sign for** an assignment with their own key.
 **Admin: On/Off** at the top right turns Administrator on or off for you in this browser. Off,
 you can only sign for yourself. It is a safety switch, not a permission: anyone signed in can turn
-it on, and agents are not affected. With it on, open **See what’s unsigned → All pending requests**
+it on, and agents are not affected. Off, you also change only your own name, title and key. With it on, open **See what’s unsigned → All pending requests**
 and choose **Sign for**.
 The signed packet binds the original request and the audit names both people.
 For stronger isolation from the web host, use the [offline signer](README.md#agent-commands).
@@ -266,15 +267,15 @@ the current state, resolve the conflict, then use a new ID.
 
 | Screen or task | MCP tools and actions |
 | --- | --- |
-| Home and Plan | `list_experiments`, `get_experiment`, `create_experiment` with `snapshot`, `document`, `extract` or `addPlan`. Drafting can take ten minutes. While the reply says `drafting`, repeat the same call with the same `operationId`. Use `manage_experiment` with `updateSource`, `updatePlan`, `archive`, `restore` or `publish`, which saves the promises to the linked Doc. A changed saved plan resets signatures and evidence. `archive` deletes an experiment: it moves to Deleted, its record is kept and `restore` brings it back. In the dashboard use **Plan → Delete experiment**, and the **Deleted** filter on the home list to find it again. |
+| Home and Plan | `list_experiments`, `get_experiment`, `create_experiment` with `snapshot`, `document`, `extract` or `addPlan`. Drafting can take ten minutes. While the reply says `drafting`, repeat the same call with the same `operationId`. If AsExec restarts meanwhile, the import carries on by itself. One that fails stays in the list of whoever started it, with the reason and **Try again**. Use `manage_experiment` with `updateSource`, `updatePlan`, `archive`, `restore` or `publish`, which saves the promises to the linked Doc. A changed saved plan resets signatures and evidence. `archive` deletes an experiment: it moves to Deleted, its record is kept and `restore` brings it back. In the dashboard use **Plan → Delete experiment**, and the **Deleted** filter on the home list to find it again. |
 | Tables, source, details and status | `get_screen` with `experiments`, `archive`, `people`, `directoryHistory`, `plan`, `promises`, `evidence`, `pending`, `checks`, `drafts`, `comments`, `history`, `changes` or `activity`. Use `query`, `sort`, `descending`, `phase`, `mine`, `open_only`, `promise`, `offset` and `limit` as applicable. Sorting accepts the dashboard column keys, including `signed`, `stage`, `promiseSignatures`, `evidenceSignatures` and `profile`. |
-| Promises | `get_promise`, `add_promise`, `edit_promise`, `delete_promise`. Request deletion with a signer and reason. Use `withdrawDelete` to cancel. Signed approval moves the original to history. Editing clears the signatures and evidence of that promise only. |
+| Promises | `get_promise`, `add_promise`, `edit_promise`, `delete_promise`. Request deletion with a reason and, as `role`, the signer who must approve it. Leave `role` out if no signer has a key. Then it is deleted at once. Use `withdrawDelete` to cancel. Signed approval moves the original to history. Editing clears the signatures and evidence of that promise only. |
 | Discussion | `comment` with `comment`, `editComment` or `deleteComment`. Use the original comment sequence and a reason for revisions. |
-| Requests | Sent automatically for each promise whose signers have approved keys, and when evidence is saved. Use `request_signatures` with `request` only to ask again after a decline. `get_screen` with `screen=pending` also returns `slackMessages`, one ready note per person. An agent with Slack can send them when you ask. List pending assignments with `get_screen`, `screen=pending`, `mine=true`. Skip by leaving the item pending. |
-| Review and sign | `get_signing_packet` exports the exact payload for a promise, deletion or evidence. For one administrator approval, set `signer` to the assigned person and `cover=true`. Use `submit_signature` with signed receipts and the returned `forSigner` when covering someone. |
+| Requests | Sent automatically for each promise whose signers have approved keys, and when evidence is saved. Use `request_signatures` with `request` only to ask again after a decline. `get_screen` with `screen=pending` also lists who still owes evidence (`addEvidence`) and returns `slackMessages`, one ready note per person. An agent with Slack can send them when you ask. List pending assignments with `get_screen`, `screen=pending`, `mine=true`. Skip by leaving the item pending. |
+| Review and sign | `get_signing_packet` exports the exact payload for a promise, deletion or evidence. For one administrator approval, set `signer` to the assigned person and `cover=true`. Use `submit_signature` with signed receipts and the returned `forSigner` when covering someone. Add a `reason` when declining. |
 | Evidence | `submit_evidence` with `result` to save or correct one item, or `report` for a whole stage. Both request the signatures. Anyone can add evidence to any promise at its stage, signed or not, shown as `canReport`. If you are a signer, sign it yourself first. If evidence is refused, the reply says what to add for each promise. Set `entriesOnly=true` to report only some entries. `delete_evidence` removes the current evidence and signatures. Include a reason when replacing or removing. |
 | Completion | `verify_experiment` with `verifyPre` or `verifyPost`. `record_run` with `beginPost`, a reference and an actual finish time with zone. Earlier decisions freeze at that point. |
-| People & keys | `list_people`, `manage_people` with `upload`, `approveKey`, `editPerson`, `replaceKey`, `removeKey`, `revokeKey` or `deletePerson`. The public file can be copied from the directory. Removing a person or key does not revoke their gateway credential. |
+| People & keys | `list_people`, `manage_people` with `upload`, `approveKey`, `editPerson`, `replaceKey`, `removeKey` or `deletePerson`. `removeKey` revokes the key. The public file can be copied from the directory. [What each change does to signatures](README.md#people-and-keys). Removing a person or key does not revoke their gateway credential. |
 | Audit | `get_history` says who did what, when, from where and why, with the old and new text of each change. `details=true` gives the exact signed records, and `get_experiment` takes it too. Those are long, so read a few at a time. `get_activity` covers the whole workspace. `export_audit` exports everything. |
 
 Agents operate on saved data across screens without controlling someone's
@@ -338,8 +339,9 @@ An unchanged source leaves the current approvals intact. Recorded runs stay froz
 
 For pasted text, use **Plan → Edit plan**. An agent can send `updatePlan`
 with `previousPlan` and `revision` (`plan` and `revision` in `list_experiments`), `source`,
-`reason` and `operationId`. This keeps the existing promises. Review their
-wording and references against the new text. Neither needs `run` while only one open
+`reason` and `operationId`. This keeps the existing promises, and their
+line references follow the text when lines move. If a cited line is gone, the edit is refused and
+says which. Review the wording against the new text. Neither needs `run` while only one open
 experiment uses that source.
 
 Live extraction and review of non-simulated evidence require a configured

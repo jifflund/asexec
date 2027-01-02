@@ -98,9 +98,11 @@ class Withdraw(Change):
 
 
 class Delete(Change):
+    """Role is the signer who approves. Leave it out only if no signer has a key."""
+
     kind: Literal["delete"]
     id: str
-    role: str
+    role: str | None = None
     reason: str
 
 
@@ -163,6 +165,7 @@ class Practice(Choice):
 class Decide(Change):
     kind: Literal["decide"]
     forSigner: str | None = None
+    reason: str | None = Field(default=None, description="When declining, say why.")
     decisions: list[Receipt] | None = None
     fakeChoice: Practice | None = None
 
@@ -185,9 +188,7 @@ class Public(Fields):
 
 
 class Person(Action):
-    kind: Literal[
-        "upload", "approveKey", "revokeKey", "editPerson", "replaceKey", "removeKey", "deletePerson"
-    ]
+    kind: Literal["upload", "approveKey", "editPerson", "replaceKey", "removeKey", "deletePerson"]
     revision: int | None = None
     name: str | None = None
     title: str | None = None

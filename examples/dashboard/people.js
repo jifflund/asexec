@@ -13,6 +13,13 @@ function comparePeople(a, b) {
   return (descending ? -order : order) || titleOrder.compare(a.name, b.name);
 }
 
+const initials = (name) =>
+  name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => [...part][0])
+    .join("");
+
 function personLabel(name, row) {
   const signer = row?.signers.find((s) => s.name === name);
   const role = fakePerson(name)?.title || signer?.title || active?.roles?.[name];
@@ -56,13 +63,8 @@ function showPeople(users) {
         .filter((p) => [p.name, p.title, p.public_key].join(" ").toLowerCase().includes(q))
         .sort(comparePeople)
         .map((p) => {
-          const initials = p.name
-            .split(/\s+/)
-            .slice(0, 2)
-            .map((part) => part[0])
-            .join("");
           return `<tr tabindex="0" data-id="${p.public_key}">
-          <td><div class="flex"><span class="portrait">${escape(initials)}</span><b class="clip">${escape(p.name)}</b></div></td>
+          <td><div class="flex"><span class="portrait">${escape(initials(p.name))}</span><b class="clip">${escape(p.name)}</b></div></td>
           <td title="${escape(p.title)}">${escape(p.title)}</td>
           <td><code>${p.public_key}</code></td>
           <td>${pill(p.demo ? "neutral" : "before", p.profile)}</td>
@@ -75,7 +77,8 @@ function showPeople(users) {
     if ($("newPair")) $("newPair").onclick = generatePair;
     $("keyHistory").onclick = directoryHistory;
   }
-  if ($("enroll")) $("enroll").onclick = () => (keysHere ? addPerson() : uploadPublicKey(null, true));
+  if ($("enroll"))
+    $("enroll").onclick = () => (keysHere ? addPerson() : uploadPublicKey(null, true));
   if ($("uploadKey")) $("uploadKey").onclick = () => uploadPublicKey(mine);
   window.scrollTo(0, 0);
 }
@@ -83,11 +86,14 @@ function showPeople(users) {
 async function personProfile(p) {
   const file = await publicFile(p.public_key);
   const canApprove = managed && administrator && !p.demo && p.status === "Pending";
+  // Without Admin you may only change your own name, title and key.
+  const mayRemove = managed && (!teamGateway || administrator);
+  const mayChange = mayRemove || (managed && p.name === operator && p.status !== "Revoked");
   panel(
     "Person details",
     `<section><h2>${escape(p.name)}</h2><p>${escape(p.title)}</p>
       ${p.demo ? pill("neutral", p.status === "Revoked" ? "Fake person · revoked" : "Fake person") : sub((p.status || "Uploaded") + " · " + stamp(p.at))}
-     ${managed ? '<div class="keyactions">' + button("editPerson", "Edit person") + (keysHere && p.demo ? "" : button("replaceKey", "Replace key")) + (p.status !== "Revoked" ? button("removeKey", "Revoke key", "danger") : "") + button("deletePerson", "Delete person", "danger") + "</div>" : ""}
+     ${mayChange ? '<div class="keyactions">' + button("editPerson", "Edit person") + (keysHere && p.demo ? "" : button("replaceKey", "Replace key")) + (mayRemove && p.status !== "Revoked" ? button("removeKey", "Revoke key", "danger") : "") + (mayRemove ? button("deletePerson", "Delete person", "danger") : "") + "</div>" : managed ? sub("Turn on Admin to change other people.") : ""}
      </section>
      <section><h3>Ed25519 public key</h3><code>${p.public_key}</code>
        <h3>Key ID</h3><code>${file.keyid}</code>${p.status ? jsonBlock("Key approval history", p.reviews) : ""}<span id="copyStatus" role="status"></span>
@@ -174,6 +180,11 @@ async function personProfile(p) {
   if ($("replaceKey")) $("replaceKey").onclick = () => (keysHere ? newKey(p) : uploadPublicKey(p));
 }
 
+// Only someone with an approved key can sign.
+const hasKey = (name) =>
+  [...directoryUsers, ...demoPeople].some(
+    (p) => p.name === name && ["Approved", "Demo"].includes(p.status),
+  );
 const replaceKeyHere = (p) =>
   submitKey({
     kind: "replaceKey",
@@ -220,7 +231,7 @@ function newKey(p) {
     "Replace key",
     "<h3>" +
       escape(p.name) +
-      "</h3><p>A new key is made on this computer. Signatures from the old key stop counting. History keeps them.</p>",
+      "</h3><p>A new key is made on this computer. In open experiments this person signs again with it. Recorded runs keep their signatures. If someone else may have the old key, use Revoke key first.</p>",
     "Replace key",
     () => replaceKeyHere(p),
     "New key ready",
@@ -238,7 +249,7 @@ function uploadPublicKey(mine, enroll = false) {
      <input id="publicFile" type="file" accept=".pub">
      <p class="sub">Choose the .pub file created by AsExec. Keep your private key on your device.</p>
      <div id="keyPreview"></div>
-     ${mine ? '<p class="sub">The previous key stays in history and stops counting. Replacement team keys require approval.</p>' : ""}
+     ${mine ? '<p class="sub">In open experiments this person signs again with the new key, after it is approved. Recorded runs keep their signatures.</p>' : ""}
      <div class="alert" id="keyError" role="alert"></div>`,
     button("cancelKey", "Cancel") +
       button("save", mine ? "Replace public key" : "Save public key", "primary"),
@@ -352,7 +363,7 @@ function directoryHistory() {
             (peopleActions[e.action] || e.action) + " by",
             e.actor,
             e.at,
-            (e.identitySource ? " (" + e.identitySource + ")" : "") + channelLabel(e),
+            roleLabel(e) + channelLabel(e),
           ) +
           (e.action === "editPerson" && e.change
             ? "<p>Was " +
@@ -370,11 +381,26 @@ function directoryHistory() {
 async function manageProfile(p, kind) {
   const edit = kind === "editPerson";
   const title = edit ? "Edit person" : kind === "deletePerson" ? "Delete person" : "Revoke key";
+  const finishedWith = runs
+    .filter(
+      (r) =>
+        r.runRecord &&
+        allSigners(r).some((s) =>
+          [s.promiseReceipt, s.evidenceReceipt].some((x) => x?.public_key === p.public_key),
+        ),
+    )
+    .map((r) => r.title);
   const note = edit
-    ? "Changing a name leaves existing assignments under the original name. Edit those promises to reassign them. Team changes require key approval again."
+    ? "A new title keeps every signature. A new name is also used in open experiments, and everyone on those promises signs them again. Recorded runs keep the old name." +
+      (keysHere || p.demo ? "" : " The key then needs approval again.")
     : kind === "deletePerson"
-      ? "Remove this person from the directory and revoke their key? Their signatures will stop counting. History will keep prior records."
-      : "Stop accepting this key? Signatures from it will no longer count. The person stays in the directory and can receive a replacement key.";
+      ? "Remove this person and their key? In open experiments their signatures stop counting and their promises need another signer. Recorded runs keep their signatures. History keeps everything."
+      : "Use this only if someone else may have the key. Its signatures stop counting everywhere" +
+        (finishedWith.length
+          ? ", also in these recorded runs, which cannot be signed again: " +
+            finishedWith.join(", ")
+          : "") +
+        ". The person stays in the directory and can get a new key.";
   panel(
     title,
     "<h3>" +
@@ -382,7 +408,7 @@ async function manageProfile(p, kind) {
       " · " +
       escape(p.title) +
       "</h3><p>" +
-      note +
+      escape(note) +
       "</p>" +
       (edit
         ? input("personName", "Full name", p.name) +

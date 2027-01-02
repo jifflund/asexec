@@ -923,6 +923,23 @@ main:not(.list) {
 .lines {
   white-space: pre-line;
 }
+.lines del {
+  color: var(--muted);
+}
+.lines mark {
+  background: #e3ecff;
+  color: inherit;
+}
+#drawer .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+#drawer .check input {
+  width: auto;
+  margin: 0;
+}
 .removed {
   display: grid;
   grid-template-columns: auto 2fr 1fr auto;
@@ -1245,6 +1262,7 @@ nav button.current {
 }
 #keyError:not(:empty),
 .panelbody #error:not(:empty) {
+  margin-top: 10px;
   position: sticky;
   bottom: 0;
   background: #fff0f1;

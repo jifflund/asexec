@@ -471,6 +471,199 @@ def test_slow_imports_survive_short_client_limits(linked, monkeypatch):
     assert gateway.job(person, job)["run"] != reply["run"]
 
 
+def test_a_restart_never_loses_an_import_silently(linked, monkeypatch):
+    from threading import Event
+
+    gateway, person, doc, _ = linked
+    release, started, ask = Event(), Event(), policy.ask
+
+    def slow(*args):
+        # Only the first draft hangs, until the server that runs it is gone.
+        if not started.is_set():
+            started.set()
+            release.wait(20)
+            raise policy.RuleError("This server is gone.")
+        return ask(*args)
+
+    monkeypatch.setattr(policy, "ask", slow)
+    text = "C1 Fake CEO signs.\nC2 Check alarm.\nC3 Report anomalies."
+    action = dict(kind="addPlan", operationId="first", title="Cut short", source=text)
+    job = gateway.dashboard(person, dict(action))["job"]
+    # Nobody else takes the name while it is being drafted.
+    _, act, _, _ = actions(gateway)
+    for kind, more in (("snapshot", {}), ("addPlan", {})):
+        with pytest.raises(policy.RuleError, match="being added"):
+            gateway.dashboard(
+                person, dict(kind=kind, operationId=kind, title=" cut  SHORT", source=text) | more
+            )
+    assert gateway.board.view()["activity"][-1]["message"] == "Refused · add an experiment"
+
+    # The server starts again in the middle. If nothing can continue, its owner sees why.
+    again = team.Gateway(gateway.board.file.parent, ORIGIN)
+    found = again.view(person)["imports"]
+    assert [(x["id"], x["title"]) for x in found] == [(job, "Cut short")]
+    assert "restarted before the promises were saved" in found[0]["error"]
+    other = again.access.verify(again.access.grant("Fake CTO")[1])
+    assert again.view(other)["imports"] == [] and again.jobs.draft(other.account, job) == {}
+    assert again.jobs.draft(person.account, job)["source"] == text
+    # Trying again replaces the failed one. Nothing of it is left afterwards.
+    retry = again.dashboard(person, action | dict(operationId="second"))["job"]
+    deadline = time.monotonic() + 20
+    while not again.job(person, retry)["done"]:
+        assert time.monotonic() < deadline
+    release.set()
+    assert [x["id"] for x in again.view(person)["imports"]] == [retry]
+    assert not team.Gateway(gateway.board.file.parent, ORIGIN).view(person)["imports"]
+
+
+def test_a_finished_import_comes_with_its_experiment(mine, monkeypatch):
+    """It can finish after the register was read and before the imports are listed."""
+    gateway, morgan, *_ = mine
+    read, old = gateway.board.view, [gateway.board.view(morgan.account)]
+    rid = gateway.change(morgan, plan() | dict(title="Just saved"), "MCP")
+    done = [dict(id="job", title="Just saved", seconds=1, run=rid)]
+    monkeypatch.setattr(gateway.jobs, "imports", lambda owner: done)
+    monkeypatch.setattr(
+        gateway.board, "view", lambda *args, **more: old.pop() if old else read(*args, **more)
+    )
+    view = gateway.view(morgan)
+    assert rid in [r["id"] for r in view["runs"]] and view["imports"] == done and not old
+
+
+@pytest.mark.parametrize("away", [0, 86400])
+def test_a_restart_continues_an_import(linked, monkeypatch, away):
+    """Nobody does anything. The same person and place stay on it, and the clock if it was quick."""
+    from threading import Event
+
+    gateway, _, doc, _ = linked
+    account = gateway.access.grant("Fake CEO")[0]
+    person = gateway.access.person(account, via="Fake Experiment Lead")
+    release, started, ask = Event(), Event(), policy.ask
+
+    def slow(*args):
+        if not started.is_set():
+            started.set()
+            release.wait(20)
+            raise OSError("The model stopped with its server.")
+        return ask(*args)
+
+    monkeypatch.setattr(policy, "ask", slow)
+    text = "C1 Fake CEO signs.\nC2 Check alarm.\nC3 Report anomalies."
+    actions = {
+        channel: dict(kind="addPlan", operationId=channel[:3], title=channel, source=text)
+        for channel in ("MCP", "team browser")
+    }
+    key = gateway.start(person, actions["MCP"], "MCP")[0]
+    assert started.wait(5)
+    gateway.start(person, actions["team browser"], "team browser")[1].result(20)
+    # A server that stops tells a waiting agent to call again, at once.
+    gateway.stopping = lambda: True
+    at = time.monotonic()
+    assert gateway.tool(person, "create_experiment", dict(action=actions["MCP"]))["drafting"]
+    assert time.monotonic() - at < 5
+    gateway.board.closing = True
+    began = gateway.jobs.jobs[key]["began"]
+    release.set()
+    with pytest.raises(policy.RuleError):
+        gateway.jobs.jobs[key]["future"].result(20)
+
+    with gateway.access.db() as db:
+        db.execute("UPDATE import SET began=began-?", (away,))
+    again = team.Gateway(gateway.board.file.parent, ORIGIN)
+    again.resume()
+    now = again.jobs.jobs[key]["began"]
+    assert time.time() - now < 60 and (now == began) == (not away)
+    reply = again.tool(person, "create_experiment", dict(action=actions["MCP"]))
+    assert reply["saved"]
+    runs = {r["title"]: r for r in again.view(person)["runs"]}
+    event = runs["MCP"]["events"][0]
+    assert (event["actor"], event["channel"]) == ("Fake CEO", "MCP")
+    assert event["identitySource"] == "switched from Fake Experiment Lead"
+    assert not any(e.get("failed") for e in again.board.view()["activity"])
+    assert len(runs) == 2 and not team.Gateway(gateway.board.file.parent, ORIGIN).jobs.cut
+
+
+def test_a_failed_import_stays_until_its_owner_removes_it(linked):
+    gateway, person, doc, _ = linked
+    doc["model_down"] = True
+    action = dict(kind="addPlan", operationId="fails", title="Fails", source="C1 Test.")
+    job = gateway.dashboard(person, action)["job"]
+    with pytest.raises(policy.RuleError):
+        while True:
+            gateway.job(person, job)
+    browser = {"origin": ORIGIN, "X-AsExec": "dashboard"}
+    for start_again in (False, True):
+        if start_again:
+            gateway = team.Gateway(gateway.board.file.parent, ORIGIN)
+        assert "could not draft" in gateway.view(person)["imports"][0]["error"]
+    with TestClient(gateway.app(), base_url=ORIGIN) as c:
+        for name, left in (("Fake CTO", 1), ("Fake CEO", 1)):
+            # Another code is another owner, so neither removes it here.
+            token = gateway.access.grant(name)[1]
+            c.post("/login", headers=browser, data={"token": token})
+            assert c.post("/job?id=" + job, headers=browser, json={}).status_code == 200
+            assert len(gateway.view(person)["imports"]) == left
+    gateway.jobs.drop(person.account, job)
+    assert not gateway.view(person)["imports"]
+
+
+def test_lists_count_only_what_is_signed(gateway):
+    """A promise without a signer is open work, and everyone who owes something is listed."""
+    run, act, sign, _ = actions(gateway)
+    people = ("Fake CEO", "Fake CTO")
+    ceo, cto = [gateway.access.verify(gateway.access.grant(n)[1]) for n in people]
+    action = plan()
+    action["promises"].append(
+        dict(text="Nobody yet", phase="before", names=["Pat"], need="Log", clauses=["C1"])
+    )
+    rid = gateway.change(ceo, action, "MCP")
+    with gateway.board.transaction() as state:
+        state["runs"][0]["rows"][2]["signers"] = []
+
+    def see(screen, **kw):
+        return gateway.tool(cto, "get_screen", dict(screen=screen, **kw))
+
+    assert see("experiments")["items"][0]["signed"] == 0
+    for pid in ("P1", "P2"):
+        sign(ceo, rid, pid)
+    assert see("experiments")["items"][0]["signed"] == 2 / 3
+    assert [p["id"] for p in see("promises", run=rid, open_only=True)["items"]] == ["P2", "P3"]
+    pending = see("pending", run=rid)
+    assert [(x["id"], x["signer"], x["kind"]) for x in pending["items"]] == [
+        ("P2", "Fake CEO", "addEvidence")
+    ]
+    assert "record evidence for P2" in pending["slackMessages"][0]["text"]
+    act(ceo, "archive", run=rid, reason="Done")
+    assert see("archive")["items"][0]["stage"] == "deleted"
+    assert not see("pending", run=rid)["items"]
+
+
+def test_a_changed_plan_keeps_each_citation_on_its_line(gateway):
+    run, act, _, _ = actions(gateway)
+    ceo = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+    action = plan() | dict(source="Title\nRead the log.\nCall the site.\nC7 Close the door.")
+    for row, clauses in zip(action["promises"], (["L2", "C7"], ["L3"]), strict=True):
+        row["clauses"] = clauses
+    rid = gateway.change(ceo, action, "MCP")
+    change = dict(run=rid, reason="Clearer")
+    new = "Title\nA new first line.\nRead the log twice.\nCall the site.\nC7 Close the door."
+    act(ceo, "updatePlan", source=new.replace(" twice", ""), **change)
+    assert [p["clauses"] for p in run(rid)["rows"]] == [["L3", "C7"], ["L4"]]
+    # A line that was only reworded is still the same line.
+    act(ceo, "updatePlan", source=new, **change)
+    assert run(rid)["rows"][0]["clauses"] == ["L3", "C7"]
+    with pytest.raises(policy.RuleError, match="P2 cites line 4, “Call the site.”"):
+        act(ceo, "updatePlan", source=new.replace("Call the site.\n", ""), **change)
+
+
+def test_a_linked_experiment_says_why_it_keeps_its_name(linked):
+    gateway, person, _, add = linked
+    run, act, _, _ = actions(gateway)
+    rid = add()
+    with pytest.raises(policy.RuleError, match="keeps its name"):
+        act(person, "updatePlan", run=rid, title="Other", reason="Better name")
+
+
 def test_equal_permissions_and_idempotency(gateway):
     def enroll(name):
         return gateway.access.verify(gateway.access.grant(name)[1])
@@ -1213,6 +1406,296 @@ def test_practice_can_switch_person_without_a_code(mine):
         c.post("/login", headers=browser, data={"token": gateway.access.grant("Fake CTO")[1]})
         assert "Morgan" not in c.get("/switch").json()["people"]
         assert c.post("/switch", headers=browser, json={"name": "Morgan"}).status_code == 409
+
+
+def actions(gateway):
+    """Read a run, act as someone, sign as them and find them in People."""
+
+    def run(rid):
+        return board.lookup(gateway.board.view()["runs"], rid)
+
+    def act(who, kind, channel="MCP", **extra):
+        if "run" in extra:
+            extra.setdefault("revision", run(extra["run"])["revision"])
+        data = dict(kind=kind, operationId=uuid.uuid4().hex, **extra)
+        return gateway.change(who, data, channel)
+
+    def sign(who, rid, pid, kind="promise"):
+        row = board.lookup(run(rid)["rows"], pid)
+        packets = next(s["packets"] for s in row["signers"] if s["name"] == who.name)
+        choice = dict(kind=kind, id=pid, decision="approve", payload=packets[kind])
+        fake = who.name.startswith("Fake ")
+        key, channel = ("fakeChoice", "MCP") if fake else ("localChoice", "team browser")
+        act(who, "decide", channel, run=rid, **{key: choice})
+
+    def change(who, kind, whom, channel="MCP", **extra):
+        view = gateway.board.view()
+        now = next(p for p in view["people"] + view["demoPeople"] if p["name"] == whom)
+        fields = {k: now[k] for k in ("name", "title", "keyid", "status", "revision")}
+        return act(who, kind, channel, **fields | extra)
+
+    return run, act, sign, change
+
+
+@pytest.fixture
+def finished(mine):
+    """One recorded run and one open experiment, both signed by Morgan."""
+    gateway, morgan, token, rid, _ = mine
+    run, act, sign, change = actions(gateway)
+    ceo = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+    copy = plan() | dict(title="Still open")
+    copy["promises"][0]["names"] = ["Morgan", "Fake CEO"]
+    still_open = gateway.change(ceo, copy, "MCP")
+    sign(morgan, rid, "P1")
+    sign(morgan, still_open, "P1")
+    sign(ceo, still_open, "P1")
+    sign(ceo, rid, "P2")
+    act(ceo, "result", run=rid, id="P2", outcome="fulfilled", note="The log shows no errors.")
+    sign(ceo, rid, "P2", "evidence")
+    act(ceo, "verifyPre", run=rid)
+    act(ceo, "beginPost", run=rid, reference="Run 1", finished=board.timestamp())
+    act(ceo, "verifyPost", run=rid)
+    assert run(rid)["post"]
+    return gateway, morgan, ceo, token, rid, still_open
+
+
+def test_a_recorded_run_survives_changes_to_its_people(finished):
+    gateway, morgan, ceo, token, rid, still_open = finished
+    run, act, sign, change = actions(gateway)
+
+    def signed():
+        return {s["name"]: s["status"] for s in run(still_open)["rows"][0]["signers"]}
+
+    both = {"Morgan": "approved", "Fake CEO": "approved"}
+    # A new title changes nothing about what someone signed.
+    change(ceo, "editPerson", "Morgan", title="Head of testing")
+    change(morgan, "editPerson", "Fake CEO", title="Fake chair")
+    assert run(rid)["post"] and signed() == both
+    # A new key signs again where that is still possible, and is asked to at once.
+    change(ceo, "replaceKey", "Morgan")
+    assert run(rid)["post"] and signed() == both | {"Morgan": "stale"}
+    sign(morgan, still_open, "P1")
+    assert signed() == both
+    # A corrected name goes along into open work, and the person stays signed in.
+    change(morgan, "editPerson", "Morgan", name="Morgan Lee")
+    assert run(rid)["post"] and run(rid)["rows"][0]["signers"][0]["name"] == "Morgan"
+    assert signed() == {"Morgan Lee": "pending", "Fake CEO": "pending"}
+    event = next(e for e in run(still_open)["events"][::-1] if e["kind"] == "editPerson")
+    assert event["message"] == "Changed the name of Morgan to Morgan Lee"
+    assert event["before"]["P1"]["signers"][0]["name"] == "Morgan"
+    now = gateway.access.verify(token)
+    assert now.name == "Morgan Lee" and gateway.view(now)["localKey"]
+    for who in (now, ceo):
+        sign(who, still_open, "P1")
+    assert set(signed().values()) == {"approved"}
+    # Someone who leaves, or comes back with another key, changes no finished run.
+    change(ceo, "deletePerson", "Morgan Lee")
+    assert run(rid)["post"] and signed()["Morgan Lee"] != "approved"
+    act(ceo, "upload", revision=0, name="Morgan", title="Lead")
+    change(morgan, "deletePerson", "Fake CEO")
+    assert run(rid)["post"]
+
+
+@pytest.mark.parametrize("change_kind", ["deletePerson", "editPerson"])
+def test_a_run_can_finish_after_a_signer_left(mine, change_kind):
+    """Nobody can be replaced after the run, so an administrator signs for who is gone."""
+    gateway, morgan, _, _, folder = mine
+    run, act, sign, change = actions(gateway)
+    ceo = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+    act(morgan, "upload", revision=0, name="Robin", title="Reviewer")
+    robin = gateway.access.verify(gateway.access.grant("Robin")[1])
+    action = plan() | dict(title="Left early")
+    action["promises"][0]["names"] = ["Morgan"]
+    action["promises"][1]["names"] = ["Morgan"]
+    later = dict(text="Read the log", phase="post", names=["Robin"], need="Log", clauses=["C1"])
+    action["promises"].append(later)
+    rid = gateway.change(morgan, action, "MCP")
+    for who, pid in ((morgan, "P1"), (morgan, "P2"), (robin, "P3")):
+        sign(who, rid, pid)
+    act(ceo, "result", run=rid, id="P2", outcome="fulfilled", note="The log shows no errors.")
+    sign(morgan, rid, "P2", "evidence")
+    act(morgan, "verifyPre", run=rid)
+    act(morgan, "beginPost", run=rid, reference="Run 1", finished=board.timestamp())
+
+    extra = dict(name="Robin Lee") if change_kind == "editPerson" else {}
+    change(morgan, change_kind, "Robin", **extra)
+    assert run(rid)["pre"] and run(rid)["rows"][2]["canReport"]
+    act(ceo, "result", run=rid, id="P3", outcome="fulfilled", note="The log is complete.")
+    assert "P3 · Robin has no key, so an administrator signs" in run(rid)["blockers"]
+    assert "Robin" not in run(rid)["messages"] and not run(rid)["post"]
+    # Who left cannot sign any more, not even with the old key and code.
+    payload = run(rid)["rows"][2]["signers"][0]["packets"]["evidence"]
+    old = next(
+        f
+        for f in folder.glob("*.key")
+        if json.loads(payload)["keyid"] in f.with_suffix(".key.pub").read_text()
+    )
+    receipt = team.sign(payload, old, "approve")
+    gone = gateway.access.verify(gateway.access.grant("Robin")[1])
+    with pytest.raises(policy.RuleError, match="has no key any more"):
+        act(gone, "decide", run=rid, decisions=[receipt])
+    packet = dict(run=rid, promise="P3", kind="evidence", signer="Robin", cover=True)
+    payload = gateway.tool(morgan, "get_signing_packet", packet)["payload"]
+    choice = dict(kind="evidence", id="P3", decision="approve", payload=payload)
+    act(morgan, "decide", "team browser", run=rid, forSigner="Robin", localChoice=choice)
+    assert run(rid)["post"] and not run(rid)["blockers"]
+    message = "P3 · Morgan, as Administrator, signed the evidence for Robin"
+    assert message in [e["message"] for e in run(rid)["events"]]
+
+
+def test_a_revoked_key_voids_only_what_it_signed(mine):
+    """An administrator signs with their own key, so another person's lost key changes nothing."""
+    gateway, morgan, *_ = mine
+    run, act, sign, change = actions(gateway)
+    ceo = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+    act(morgan, "upload", revision=0, name="Robin", title="Reviewer")
+
+    def cover(pid, kind):
+        packet = dict(run=rid, promise=pid, kind=kind, signer="Robin", cover=True)
+        payload = gateway.tool(morgan, "get_signing_packet", packet)["payload"]
+        choice = dict(kind=kind, id=pid, decision="approve", payload=payload)
+        act(morgan, "decide", "team browser", run=rid, forSigner="Robin", localChoice=choice)
+
+    later = dict(text="Read the log", phase="post", names=["Robin"], need="Log", clauses=["C1"])
+    action = plan() | dict(title="Covered")
+    for p in action["promises"]:
+        p["names"] = ["Morgan"]
+    action["promises"].append(later)
+    rid = gateway.change(morgan, action, "MCP")
+    for pid in ("P1", "P2"):
+        sign(morgan, rid, pid)
+    cover("P3", "promise")
+    act(ceo, "result", run=rid, id="P2", outcome="fulfilled", note="The log shows no errors.")
+    sign(morgan, rid, "P2", "evidence")
+    act(morgan, "verifyPre", run=rid)
+    act(morgan, "beginPost", run=rid, reference="Run 1", finished=board.timestamp())
+    change(morgan, "removeKey", "Robin")
+    assert run(rid)["pre"]
+    # The evidence is still open. Robin has no key, so the administrator signs that too.
+    act(ceo, "result", run=rid, id="P3", outcome="fulfilled", note="The log is complete.")
+    assert "P3 · Robin has no key, so an administrator signs" in run(rid)["blockers"]
+    cover("P3", "evidence")
+    assert run(rid)["post"] and not run(rid)["blockers"]
+    change(morgan, "removeKey", "Morgan")
+    assert not run(rid)["pre"] and not run(rid)["post"]
+
+
+def test_a_revoked_key_stops_counting_everywhere(finished):
+    gateway, morgan, ceo, _, rid, still_open = finished
+    run, act, sign, change = actions(gateway)
+    change(ceo, "editPerson", "Morgan", title="Head of testing")
+    change(ceo, "removeKey", "Morgan")
+    assert not run(rid)["pre"] and not run(rid)["post"]
+    assert run(still_open)["rows"][0]["signers"][0]["status"] != "approved"
+    # Someone whose key was revoked needs an Administrator to get a new one.
+    with pytest.raises(policy.RuleError, match="Administrator is off"):
+        change(morgan, "replaceKey", "Morgan", "team browser", administrator=False)
+    change(ceo, "replaceKey", "Morgan")
+    assert not run(rid)["post"]
+
+
+def test_admin_off_changes_nobody_else(finished):
+    gateway, morgan, ceo, *_ = finished
+    run, act, sign, change = actions(gateway)
+    off = dict(channel="team browser", administrator=False)
+    for kind in ("editPerson", "replaceKey", "removeKey", "deletePerson"):
+        for who, name in ((ceo, "Morgan"), (morgan, "Fake CEO")):
+            with pytest.raises(policy.RuleError, match="Administrator is off"):
+                change(who, kind, name, **off)
+    for kind in ("removeKey", "deletePerson"):
+        with pytest.raises(policy.RuleError, match="Administrator is off"):
+            change(morgan, kind, "Morgan", **off)
+    change(morgan, "editPerson", "Morgan", title="Own title", **off)
+    change(morgan, "replaceKey", "Morgan", **off)
+    # Each refusal is in the activity once, with who tried it and where.
+    tried = [e for e in gateway.board.view()["activity"] if e.get("failed")]
+    assert len(tried) == 10 and {e["channel"] for e in tried} == {"team browser"}
+    assert [e["message"] for e in tried[:2]] == ["Refused · change a person"] * 2
+    assert {e["actor"] for e in tried} == {"Morgan", "Fake CEO"}
+    assert not any(e["administrator"] for e in tried)
+    with pytest.raises(ValueError):
+        act(ceo, "editPerson", keyid="none", name="X", title="Y", status="Demo", revision=1)
+    assert len([e for e in gateway.board.view()["activity"] if e.get("failed")]) == 11
+
+
+def test_an_old_fake_code_never_opens_a_real_person(mine):
+    gateway, morgan, _, _, _ = mine
+    _, _, _, change = actions(gateway)
+    browser = {"origin": LOCAL, "X-AsExec": "dashboard"}
+    code = gateway.access.grant("Fake CTO")[1]
+    gone = gateway.access.grant("Fake CEO")[1]
+    change(morgan, "editPerson", "Fake CTO", name="Sam Example")
+    change(morgan, "deletePerson", "Fake CEO")
+    change(morgan, "deletePerson", "Sam Example")
+    for token, name in ((code, "Sam Example"), (gone, "Fake CEO")):
+        with TestClient(gateway.app(), base_url=LOCAL) as c:
+            c.post("/login", headers=browser, data={"token": token})
+            people = c.get("/switch").json()["people"]
+            assert people[0] == name and "Morgan" not in people
+            answer = c.post("/switch", headers=browser, json={"name": "Morgan"})
+            assert answer.status_code == 409
+
+
+def test_codes_open_only_what_they_are_for(mine, tmp_path):
+    gateway, person, token, rid, _ = mine
+    browser = {"origin": LOCAL, "X-AsExec": "dashboard"}
+    agent = gateway.access.grant("Morgan", agent=True)[1]
+    with TestClient(gateway.app(), base_url=LOCAL, follow_redirects=False) as c:
+
+        def login(code, **extra):
+            return c.post("/login", headers=browser, data={"token": code} | extra)
+
+        # An agent reads and writes over MCP, and can never click as the person.
+        assert gateway.access.verify(agent).name == "Morgan"
+        refused = login(agent)
+        assert refused.status_code == 401 and "This code is for an agent" in refused.text
+        # A shared link survives a wrong code. Spaces around a pasted code do not matter.
+        wrong = login("ax_wrong", run=rid)
+        assert wrong.status_code == 401 and f'name=run value="{rid}"' in wrong.text
+        assert '"><script' not in login("ax_wrong", run='"><script>').text
+        right = login(f"  {token}\n", run=rid)
+        assert right.status_code == 303 and right.headers["location"] == "/?run=" + rid
+        # After too many wrong codes the page says so.
+        for _ in range(60):
+            last = login("ax_wrong")
+        assert last.status_code == 429 and "Wait a minute" in last.text
+    # A code says whose it is, also after the name was corrected.
+    file = tmp_path / "code"
+    file.write_text(token + "\n")
+    _, _, _, change = actions(gateway)
+    change(person, "editPerson", "Morgan", name="Morgan Lee")
+    assert gateway.access.named(file.read_text().strip()) == "Morgan Lee"
+    assert gateway.access.named("ax_unknown") is None
+
+
+def test_two_windows_and_two_codes_of_one_person(mine):
+    gateway, person, _, rid, _ = mine
+    run, act, sign, _ = actions(gateway)
+    with pytest.raises(policy.RuleError, match="now acts as Morgan.*Reload"):
+        act(person, "comment", "team browser", run=rid, id="P1", note="Hi", operator="Fake CTO")
+    # A request made over MCP is withdrawn in the dashboard by the same person, without Admin.
+    act(person, "delete", run=rid, id="P2", role="Fake CEO", reason="Not needed")
+    other = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+    off = dict(channel="team browser", administrator=False, run=rid, id="P2")
+    with pytest.raises(policy.RuleError, match="Only the requester"):
+        act(other, "withdrawDelete", **off)
+    again = gateway.access.verify(gateway.access.grant("Morgan")[1])
+    assert again.account != person.account
+    act(again, "withdrawDelete", **off)
+    assert not run(rid)["rows"][1].get("deletion")
+
+
+def test_names_that_look_the_same_are_the_same(mine):
+    gateway, person, *_ = mine
+    _, act, _, _ = actions(gateway)
+    act(person, "upload", revision=0, name="Ana  Núñez ", title="Lead")
+    assert any(p["name"] == "Ana Núñez" for p in gateway.board.view()["people"])
+    for name in ("Ana Nu\u0301n\u0303ez", "ana\u00a0núñez"):
+        with pytest.raises(ValueError, match="already registered"):
+            act(person, "upload", revision=0, name=name, title="Lead")
+    for name in ("Ana\u200b Núñez", "Ana\u202eNúñez"):
+        with pytest.raises(ValueError, match="hidden character"):
+            act(person, "upload", revision=0, name=name, title="Lead")
 
 
 def test_a_shared_gateway_has_no_switching(gateway):

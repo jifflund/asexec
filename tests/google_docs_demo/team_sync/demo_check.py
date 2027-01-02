@@ -180,7 +180,7 @@ def rehearse(page, out, port):
 
     click("View final report")
     click("Experiment history", page.locator("dialog[open]"))
-    expect(page.locator("body")).to_contain_text("as Administrator, signed for")
+    expect(page.locator("body")).to_contain_text("as Administrator, signed the")
     passed("11 final report and history shown")
 
 

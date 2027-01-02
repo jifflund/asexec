@@ -301,6 +301,95 @@ def test_signed_deletion_and_history(case):
     assert t.r["rows"][-1]["signers"][0]["status"] == "pending"
 
 
+def test_the_history_speaks_plainly(case):
+    """Each entry is a sentence that names the promise. Nobody has to know our own words."""
+    t = case
+    t.approve()
+    who = t.person
+    t.do("add", text="Check the bell.", phase="before", names=who, need="Bell log")
+    t.do("comment", id="P4", note="Which bell?")
+    t.do("delete", id="P4", role=who, reason="Not in the plan")
+    t.do("decide", decisions=[t.decision("P4", "delete")])
+    for note in ("Alarm rang 3 s after the smoke.", "Alarm rang 4 s after the smoke."):
+        t.do("result", id="P2", note=note, outcome="fulfilled", reason="Measured")
+    with pytest.raises(ValueError):
+        t.do("edit", id="P2", reason="Nothing changed")
+    said = [e["message"] for e in t.r["events"] if e["kind"] not in ("request", "approval")]
+    assert said[-7:] == [
+        "Added promise · P4",
+        "Commented · P4",
+        "Asked to delete · P4",
+        f"P4 · {who} approved the deletion",
+        f"Checked the signature · {t.r['title']}",
+        "Added evidence · P2",
+        "Changed evidence · P2",
+    ]
+    asked = [e for e in t.r["events"] if e["kind"] == "request"]
+    assert asked[0]["message"].startswith("Asked for promise signatures · ")
+    activity = [e["message"] for e in t.app.view()["activity"]]
+    assert f"Added {who}" in activity and f"Approved the key of {who}" in activity
+    assert activity[-1] == "Refused · edit a promise"
+
+
+def test_a_promise_nobody_can_sign_can_be_deleted(case):
+    """Nobody holds a key for it, so waiting for an approval would keep it for good."""
+    t = case
+    t.approve()
+    t.do("add", text="Check the bell.", phase="before", names="Pat Nobody", need="Bell log")
+    assert not t.r["pre"]
+    with pytest.raises(policy.RuleError, match="Say why"):
+        t.do("delete", id="P4", reason=" ")
+    t.do("delete", id="P4", reason="Imported by mistake")
+    assert [p["id"] for p in t.r["rows"]] == ["P1", "P2", "P3"] and t.r["promisesSigned"]
+    gone = t.r["history"][-1]
+    assert (gone["id"], gone["actor"], gone["reason"]) == ("P4", t.actor, "Imported by mistake")
+    assert t.r["events"][-1]["message"] == "Deleted promise · P4"
+    # With a signer who has a key, that person still decides.
+    with pytest.raises(policy.RuleError, match="signers to approve"):
+        t.do("delete", id="P3", reason="Duplicate")
+
+
+def test_a_withdrawn_deletion_leaves_the_run_ready(case):
+    t = case
+    t.approve()
+    t.do("result", id="P2", note="Alarm reached 92 dB", outcome="fulfilled")
+    t.do("decide", decisions=[t.decision("P2", "evidence")])
+    assert t.r["pre"] and t.r["readyCheck"]
+    t.do("delete", id="P3", role=t.person, reason="Duplicate")
+    assert not t.r["pre"]
+    t.do("withdrawDelete", id="P3")
+    assert t.r["pre"] and t.r["readyCheck"]
+    t.do("beginPost", finished=board.timestamp(), reference="Run 1")
+
+
+def test_a_refusal_says_who_when_and_why(case):
+    t = case
+    t.upload()
+    t.grant()
+    t.ask()
+    decision = t.decision("P1", choice="decline")
+    t.do("decide", decisions=[decision], reason="The limit is missing")
+    signer = t.r["rows"][0]["signers"][0]
+    assert (signer["status"], signer["declined"]) == ("rejected", "The limit is missing")
+    event = next(e for e in reversed(t.r["events"]) if e["kind"] == "decision")
+    assert event["reason"] == "The limit is missing" and "declined the promise" in event["message"]
+    with pytest.raises(policy.RuleError):
+        t.do("edit", id="P2", reason="Same", text=t.r["rows"][1]["text"])
+    last = t.app.view()["activity"][-1]
+    assert last["message"] == "Refused · edit a promise"
+    assert last["reason"] == "Change the promise first."
+
+
+def test_a_promise_says_what_to_do_and_finds_its_signer(case):
+    t = case
+    t.upload()
+    t.grant()
+    with pytest.raises(policy.RuleError, match="Say what to do"):
+        t.do("edit", id="P2", reason="Shorter", text="When: Before the run.\nWhy: Safety.")
+    t.do("edit", id="P2", reason="Capitals", need="Log", names="  " + t.person.upper())
+    assert t.r["rows"][1]["signers"][0]["name"] == t.person
+
+
 def test_edits_and_deletions_name_who_and_what(case):
     """The record of old wording says who changed it, when, and what replaced it."""
     t = case
@@ -366,7 +455,7 @@ def test_an_edit_keeps_what_it_leaves_out(case):
         )
         assert now == was
     # An approval has no proof, so turning it into a task needs one.
-    with pytest.raises(ValueError, match="required fields"):
+    with pytest.raises(ValueError, match="Say what proof is needed"):
         t.do("edit", id="P1", reason="Fix", phase="before")
 
 
@@ -457,7 +546,8 @@ def test_only_the_very_same_thing_stops_a_save(case):
     t.do("add", text="Call the site.", phase="approval", names=t.person)
     assert t.r["rows"][-1]["promiseRequest"] and t.r["rows"][1]["promiseRequest"]
     t.do("withdrawDelete", id="P3")
-    t.do("decide", decisions=[t.decision(i) for i in ("P1", "P2", "P3", "P4")])
+    t.do("decide", decisions=[t.decision(i) for i in ("P2", "P4")])
+    assert t.r["promisesSigned"]
 
     # Nobody deletes the experiment or records the run over a promise they never saw.
     seen = t.r["revision"]
@@ -691,7 +781,8 @@ def test_directory_revocation_and_history(case):
     with pytest.raises(policy.RuleError, match="changed"):
         t.do("deletePerson", **fields)
     t.grant()
-    assert not t.r["promisesSigned"]
+    # A new title changes nothing about what was signed.
+    assert t.r["promisesSigned"] and t.r["rows"][0]["signers"][0]["title"] == "Reviewer"
     fields["revision"] += 1
     t.do("removeKey", **fields)
     assert not t.r["pre"]
@@ -1297,11 +1388,17 @@ def test_slack_messages_say_what_why_where_and_which_button(case):
     assert "the blue “Review deletion” button" in t.r["messages"][name]
     t.do("withdrawDelete", id="P3")
     t.do("decide", decisions=[t.decision("P3")])
-    assert t.r["messages"] == {}, "nobody is asked when nothing is waiting"
+    # Once everything is signed, each signer hears about the evidence they still owe.
+    assert t.r["messages"] == {
+        name: f"Hi {name}, please record evidence for P2 for “{title}”. "
+        "It’s needed before the experiment can start.\n"
+        f"Open {url} and click the blue “Record evidence for 1 promise” button. Thanks."
+    }
     t.do("result", id="P2", note="Alarm reached 92 dB", outcome="fulfilled")
     assert "sign 1 evidence item for" in t.r["messages"][name]
     assert "before the experiment can start" in t.r["messages"][name]
     t.do("decide", decisions=[t.decision("P2", "evidence")])
+    assert t.r["messages"] == {}, "nobody is asked when nothing is waiting"
     t.do("verifyPre")
     t.do("beginPost", finished=board.timestamp(), reference="Run 1")
     t.do("result", id="P3", note="Run report 7 is filed", outcome="fulfilled")
@@ -1499,7 +1596,7 @@ def test_refresh_linked_doc_in_place(case):
     again = t.r
     assert again["version"] == old["version"] + 1 and not again["promisesSigned"]
     event = again["events"][-2]
-    assert "Rewrote promises from the same plan" in json.dumps(event)
+    assert "Wrote the promises again from the same plan" in json.dumps(event)
     assert event["kind"] == "updateSource" and event["actor"] == t.actor
     assert event["before"]["P2"]["signers"][0]["evidenceReceipt"]
     assert [p["text"] for p in again["rows"]] == [p["text"] for p in old["rows"]]

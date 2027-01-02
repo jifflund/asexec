@@ -98,6 +98,8 @@ def brief_run(run):
                 for k, v in s.items()
                 if k not in ("packets", "promiseReceipt", "evidenceReceipt")
             }
+            if not short.get("declined"):
+                short.pop("declined", None)
             short["mustSign"] = list(s.get("packets", {}))
             counts = dict(promise=s.get("at"), evidence=s.get("resultAt"))
             for kind in counts:
@@ -162,11 +164,16 @@ def screen(
 
         def summary(r):
             count = len(r["rows"])
-            signed = sum(all(s["status"] == "approved" for s in p["signers"]) for p in r["rows"])
+            signed = sum(
+                bool(p["signers"]) and all(s["status"] == "approved" for s in p["signers"])
+                for p in r["rows"]
+            )
             return dict(
                 promises=count,
                 signed=signed / (count or 1),
-                stage="closed"
+                stage="deleted"
+                if r.get("archived")
+                else "closed"
                 if r["post"]
                 else "open"
                 if r["finished"]
@@ -295,6 +302,23 @@ def screen(
                 if not mine or s["name"] == actor
                 for k in s.get("packets", {})
             ]
+            # Nobody is asked for these, yet each signer owes the evidence for their promise.
+            rows += [
+                dict(
+                    id=p["id"],
+                    text=p["text"],
+                    phase=p["phase"],
+                    signer=s["name"],
+                    title=s.get("title"),
+                    kind="addEvidence",
+                    mine=s["name"] == actor,
+                    request=None,
+                )
+                for p in r["rows"]
+                if matches(p) and p.get("canReport") and not p["note"] and not r.get("archived")
+                for s in p["signers"]
+                if s["status"] == "approved" and (not mine or s["name"] == actor)
+            ]
             rows.sort(key=lambda x: not x["mine"])
         else:
             rows = []
@@ -302,10 +326,14 @@ def screen(
                 if not matches(p) or (screen == "evidence" and p["phase"] == "approval"):
                     continue
                 assigned = any(s.get("packets") and s["name"] == actor for s in p["signers"])
-                done = not p.get("deletion") and all(
-                    s.get("status") == "approved"
-                    and (p["phase"] == "approval" or s.get("result") == "fulfilled")
-                    for s in p["signers"]
+                done = (
+                    bool(p["signers"])
+                    and not p.get("deletion")
+                    and all(
+                        s.get("status") == "approved"
+                        and (p["phase"] == "approval" or s.get("result") == "fulfilled")
+                        for s in p["signers"]
+                    )
                 )
                 if (mine and not assigned) or (open_only and done):
                     continue

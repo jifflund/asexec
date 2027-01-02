@@ -21,7 +21,7 @@ case "${1:-}" in
             workspace="$pending/register"
             team init --practice
             team grant 'Fake Experiment Lead' --out "$pending/browser.code" >/dev/null
-            team grant 'Fake Experiment Lead' --out "$pending/agent.code" >/dev/null
+            team grant 'Fake Experiment Lead' --out "$pending/agent.code" --agent >/dev/null
             touch "$pending/.practice"
             # rename() works on macOS and Linux, and never replaces a finished setup.
             uv run --locked --extra team python -c 'import os, sys; os.rename(*sys.argv[1:])' \

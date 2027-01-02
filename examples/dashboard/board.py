@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import tempfile
 import threading
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
@@ -45,11 +46,9 @@ def timestamp():
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
-def field(value, size=3000):
-    require(
-        isinstance(value, str) and value.strip() and len(value) <= size,
-        f"Complete the required fields (maximum {size} characters).",
-    )
+def field(value, size=3000, empty="Something is empty. Fill in every field."):
+    require(isinstance(value, str) and value.strip(), empty)
+    require(len(value) <= size, f"Too long. Use at most {size} characters.")
     return value.strip()
 
 
@@ -133,7 +132,12 @@ EVIDENCE_REVIEW = (
     "simulation.\n"
     "For each gap return the ID and, in add, one short plain sentence telling the person which "
     "fact to write down. Name every fact that is missing. Ask for the fact. Never suggest an "
-    "answer.\n" + reviews.EVIDENCE[reviews.EVIDENCE.index("The note itself") :]
+    "answer.\n"
+    "The signers sign this note next. That is their confirmation, so never ask them to write that "
+    "they checked, found or agreed something the facts in the note already show. But if the "
+    "outcome is fulfilled and the facts break a limit or condition of the promise, flag it and "
+    "ask for the right facts or outcome.\n"
+    + reviews.EVIDENCE[reviews.EVIDENCE.index("The note itself") :]
 )
 
 
@@ -583,15 +587,19 @@ def fictional_name(name):
     )
 
 
+def plain(text, size=100):
+    """One spelling for what looks the same: no doubled, odd or hidden characters."""
+    text = unicodedata.normalize("NFC", " ".join(field(text, size).split()))
+    require(text.isprintable(), "Use plain text here. It has a hidden character or joined emoji.")
+    return text
+
+
 def identity(a, state, current=None):
-    name = field(a["name"], 100)
-    titles = [field(t, 100) for t in field(a["title"], 500).rstrip(",").split(",")]
+    name = plain(a["name"])
+    titles = [plain(t) for t in field(a["title"], 500).strip().rstrip(",").split(",")]
     require(len(set(t.casefold() for t in titles)) == len(titles), "List each title once.")
     title = ", ".join(titles)
-    require(
-        title.isprintable() and len(title) <= 500, "Enter titles on one line, up to 500 characters."
-    )
-    require(not re.search(r"[,\r\n]", name), "Use one name without commas.")
+    require("," not in name, "Use one name without commas.")
     if not current or not current.get("demo"):
         require(not fictional_name(name), "Reserved fictional name.")
     for p in profiles(state) + demo_profiles(state):
@@ -678,8 +686,44 @@ def change_person(state, a, actor, at):
     return person, before["name"]
 
 
+class People(dict):
+    """Approved people by name."""
+
+    past = {}  # Who they were when they signed earlier, by name.
+
+
+def earlier(state):
+    """Every approved title and key that someone had before a change."""
+    changes = state.get("directoryHistory", [])
+    revoked = {e["keyid"] for e in changes if e["action"] in ("removeKey", "revokeKey")}
+    past = {}
+    for e in changes:
+        was = (e.get("change") or {}).get("before")
+        if was and was["status"] in ("Demo", "Approved"):
+            lost = was["keyid"] in revoked
+            person = dict(was, demo=was["status"] == "Demo", revoked=lost)
+            past.setdefault(was["name"], []).append(person)
+    return past
+
+
+def as_signed(people, name, signed, recorded, covered=False):
+    """The person as they were when they signed, or when an administrator signed for them.
+
+    A new title changes nothing about a signature. A new key, or leaving the team, asks for a
+    new signature in open experiments only. Nobody can sign again after a recorded run.
+    A revoked key voids what it signed. What an administrator signed was not signed with it."""
+    now = people.get(name)
+    for was in getattr(people, "past", {}).get(name, ()):
+        same = (was["title"], was["keyid"]) == (signed.get("titleOfSigner"), signed.get("keyid"))
+        holds = covered or not was["revoked"]
+        if same and holds and (recorded or (now and now["keyid"] == was["keyid"])):
+            return dict(was, identityRevision=signed.get("identityRevision"))
+    return None if now and now.get("revoked") and not covered else now
+
+
 def roster(state):
-    people = {}
+    people = People()
+    people.past = earlier(state)
     for p in demo_profiles(state) + profiles(state):
         if p["status"] not in ("Demo", "Approved"):
             continue
@@ -689,6 +733,20 @@ def roster(state):
             if old and p["name"] != old:
                 people[old] = dict(p, name=old, displayName=p["name"])
     return people
+
+
+def crew(run, people):
+    """Everyone this run may still wait for.
+
+    Its signers cannot change once it is recorded. Someone who left, lost their key or whose name
+    was corrected keeps their place, and an administrator signs for them."""
+    if not run.get("runRecord"):
+        return people
+    everyone = People(people)
+    everyone.past = getattr(people, "past", {})
+    for name, was in everyone.past.items():
+        everyone.setdefault(name, dict(was[-1], left=True))
+    return everyone
 
 
 def display_name(people, name):
@@ -807,6 +865,7 @@ def evaluate(run, people):
     """Derive every current decision from its exact request and verified receipt."""
     if not run.get("managed") or run.get("imported"):
         return
+    people = crew(run, people)
     problems = []
     rows = run["rows"]
     promises = bool(rows) and not run.get("sourceChanged") and bool(run.get("plan"))
@@ -831,12 +890,8 @@ def evaluate(run, people):
             problems.append(p["id"] + " · deletion awaiting review")
         for s in p["signers"]:
             person = people.get(s["name"])
-            s.update(status="pending", at=None, result="", resultAt=None, packets={})
-            if not person:
-                if s.get("promiseReceipt"):
-                    s["status"] = "stale"
-                problems.append(p["id"] + " · no approved key for " + s["name"])
-            else:
+            s.update(status="pending", at=None, result="", resultAt=None, packets={}, declined="")
+            if person:
                 s["title"] = person["title"]
             for kind in ("promise", "evidence", "delete"):
                 req = p.get(kind + "Request")
@@ -848,17 +903,25 @@ def evaluate(run, people):
                 receipt = s.get(kind + "Receipt")
                 current = packet(run, p, person, kind, register_hash) if person else ""
                 version, signed_hash = signed_register(run, receipt, register_hash)
-                payload = packet(run, p, person, kind, signed_hash, version) if person else ""
-                verifier = person
+                recorded = bool(run.get("runRecord"))
+                outer = json.loads(receipt["payload"]) if receipt else {}
+                inner = (
+                    json.loads(outer["assignedRequest"]) if "assignedRequest" in outer else outer
+                )
+                covered = inner is not outer
+                signer = as_signed(people, s["name"], inner, recorded, covered)
+                payload = packet(run, p, signer, kind, signed_hash, version) if signer else ""
+                verifier = signer
                 if receipt and receipt.get("administrator"):
-                    verifier = people.get(receipt["administrator"])
-                    if person and verifier and receipt.get("forSigner") == s["name"]:
+                    verifier = as_signed(people, receipt["administrator"], outer, recorded)
+                    if signer and verifier and receipt.get("forSigner") == s["name"]:
                         payload = administrator_packet(payload, verifier)
                     else:
                         verifier = None
                 ok = valid(receipt, verifier, payload)
                 if ok:
                     yes = receipt["decision"] == "approve"
+                    s["declined"] = "" if yes else receipt.get("reason", "")
                     if kind == "promise":
                         s.update(status="approved" if yes else "rejected", at=receipt["at"])
                     if kind == "evidence":
@@ -870,6 +933,10 @@ def evaluate(run, people):
                         s["packets"][kind] = current
                     if kind != "delete" and not p["deletion"]:
                         waiting.setdefault(kind, []).append(s["name"])
+            if not person and (
+                s["status"] != "approved" or (p["phase"] != "approval" and not s["resultAt"])
+            ):
+                problems.append(p["id"] + " · no approved key for " + s["name"])
             if s["status"] != "approved":
                 promises = False
                 problems.append(f"{p['id']} · {s['name']} · promise {s['status']}")
@@ -900,6 +967,11 @@ def evaluate(run, people):
             p["request"] = None
             for signer in p["signers"]:
                 signer["packets"] = {}
+    for p in rows:
+        for s in p["signers"]:
+            if s["packets"] and people[s["name"]].get("left"):
+                name = display_name(people, s["name"])
+                problems.append(f"{p['id']} · {name} has no key, so an administrator signs")
     run["post"] = bool(run["pre"] and after and run.get("finished"))
     run["simulationComplete"] = bool(
         run["demo"] and run["pre"] and after and run.get("runRecord") and not run.get("finished")
@@ -938,8 +1010,18 @@ def evaluate(run, people):
                 signer["packets"] = {}
 
 
+def proof_due(run, people):
+    """Who still has to record evidence for their own promises, by name."""
+    found = {}
+    for p in run["rows"]:
+        for s in p["signers"] if p.get("canReport") and not p["note"] else ():
+            if s["status"] == "approved" and s["name"] in people:
+                found.setdefault(display_name(people, s["name"]), []).append(p["id"])
+    return found
+
+
 def messages(run, people, link=None):
-    """Write one short Slack message per person with something to sign. Nothing is sent.
+    """Write one short Slack message per person with something to do. Nothing is sent.
 
     Each says what to do, why it matters, where to go and which button to press."""
     if not run.get("managed") or any(run.get(k) for k in ("imported", "archived", "sourceChanged")):
@@ -950,8 +1032,13 @@ def messages(run, people, link=None):
         for p in run["rows"]:
             for s in p["signers"]:
                 name = display_name(people, s["name"])
-                if kind in s.get("packets", {}) and todo.setdefault(name, (kind, []))[0] == kind:
+                # Nobody can write to someone who left.
+                asked = kind in s.get("packets", {}) and s["name"] in people
+                if asked and todo.setdefault(name, (kind, []))[0] == kind:
                     todo[name][1].append(p["id"])
+    # Whoever has signed everything so far then adds what happened to their own promises.
+    for name, ids in proof_due(run, people).items():
+        todo.setdefault(name, ("proof", ids))
     why = (
         "It’s needed to close out the experiment."
         if run.get("runRecord")
@@ -961,6 +1048,9 @@ def messages(run, people, link=None):
     for name, (kind, ids) in todo.items():
         if kind == "delete":
             task, button = f"decide whether to delete {', '.join(ids)}", "Review deletion"
+        elif kind == "proof":
+            task = f"record evidence for {', '.join(ids)}"
+            button = f"Record evidence for {len(ids)} promise" + "s" * (len(ids) > 1)
         else:
             noun = "promise" if kind == "promise" else "evidence item"
             button = f"Sign {len(ids)} {noun}" + "s" * (len(ids) > 1)
@@ -997,12 +1087,19 @@ def make_row(pid, text, phase, names, need, clauses, *, unassigned=False):
         and len(names) == len({n.strip().casefold() for n in names}),
         "Choose when it is due and at least one signer. Name each signer once.",
     )
+    text = field(text, empty="Say what to do.")
+    require(
+        any(x.strip() and not re.match(r"\s*(When|Why):", x) for x in text.splitlines()),
+        "Say what to do, not only when and why.",
+    )
     return dict(
         id=pid,
-        text=field(text),
+        text=text,
         phase=phase,
         clauses=clauses,
-        need="By approval" if phase == "approval" else field(need),
+        need="By approval"
+        if phase == "approval"
+        else field(need, empty="Say what proof is needed."),
         signers=[dict(name=field(n, 100)) for n in names],
         outcome="",
         note="",
@@ -1016,7 +1113,7 @@ def request_id(actor, at):
 # Actions that can leave signatures due. Declined items wait for an edit or an explicit request.
 REQUESTING = {
     *("snapshot", "addPlan", "extract", "add", "edit", "revise", "updateSource", "updatePlan"),
-    *("restore", "delete", "withdrawDelete", "decide", "result", "approveKey"),
+    *("restore", "delete", "withdrawDelete", "decide", "result", "approveKey", "editPerson"),
 }
 
 
@@ -1198,6 +1295,17 @@ def signable(run, p, person, kind):
         yield packet(run, p, person, kind, known, version)
 
 
+# What a signed decision says in the history.
+SIGNED = {
+    ("promise", "approve"): "signed the promise",
+    ("promise", "decline"): "declined the promise",
+    ("evidence", "approve"): "signed the evidence",
+    ("evidence", "decline"): "declined the evidence",
+    ("delete", "approve"): "approved the deletion",
+    ("delete", "decline"): "declined the deletion",
+}
+
+
 def decide(run, a, people, at, actor, *, admin=False):
     decisions = a["decisions"]
     require(
@@ -1243,6 +1351,10 @@ def decide(run, a, people, at, actor, *, admin=False):
         )
         del signer["packets"][kind]
         verifier = people[item["name"]]
+        require(
+            not verifier.get("left"),
+            f"{item['name']} has no key any more. An administrator can sign for them.",
+        )
         signed_at = field(item.get("signedAt"), 40)
         instant = datetime.fromisoformat(signed_at)
         require(
@@ -1260,6 +1372,8 @@ def decide(run, a, people, at, actor, *, admin=False):
             public_key=verifier["public_key"],
             **(dict(administrator=actor, forSigner=target) if target else {}),
         )
+        if receipt["decision"] == "decline" and (a.get("reason") or "").strip():
+            receipt["reason"] = field(a["reason"])
         for payload in signable(run, p, people[name], kind):
             receipt["payload"] = administrator_packet(payload, verifier) if target else payload
             if valid(receipt, verifier, receipt["payload"]):
@@ -1280,14 +1394,12 @@ def decide(run, a, people, at, actor, *, admin=False):
             actor,
             at,
             "decision",
-            (
-                f"{p['id']} · {actor}, as Administrator, signed for "
-                f"{display_name(people, target)} · {kind}"
-                if target
-                else f"{p['id']} · {name} · {kind} · {receipt['decision']}"
-            ),
+            f"{p['id']} · {actor if target else name}{', as Administrator,' if target else ''} "
+            + SIGNED[kind, receipt["decision"]]
+            + (f" for {display_name(people, target)}" if target else ""),
             **(dict(forSigner=target) if target else {}),
             id=p["id"],
+            reason=receipt.get("reason", ""),
             receipt=receipt,
         )
 
@@ -1321,11 +1433,11 @@ def record(run, p, a, actor, at, people):
         f"Sign {p['id']} yourself before you record its evidence.",
     )
     if p["note"]:
-        field(a.get("reason"))
+        field(a.get("reason"), empty="Say why the evidence changes.")
     require(
         a["outcome"] in ("fulfilled", "violated", "blocked", "not verified"), "Choose an outcome."
     )
-    note = field(a["note"])
+    note = field(a["note"], empty="Describe what happened.")
     person = people.get(actor, {})
     fake = bool(person.get("demo") and not person.get("displayName"))
     require(
@@ -1354,6 +1466,17 @@ def record(run, p, a, actor, at, people):
         run["readyCheck"] = None
 
 
+def why(a):
+    return field(a.get("reason"), empty="Say why.")
+
+
+def as_listed(people, name):
+    """Someone typed in other capitals is still the person in People."""
+    name = plain(name)
+    known = {n.casefold(): n for n in people}
+    return display_name(people, known.get(name.casefold(), name))
+
+
 def mutate(run, a, actor, at, people, published, *, admin=False, check=None, automatic=False):
     def source():
         if run.get("sourceType") == "snapshot":
@@ -1371,7 +1494,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
     p = lookup(run["rows"], a["id"]) if a.get("id") else None
     if kind == "comment":
         require(p, "Choose a promise.")
-        return field(a["note"])
+        return field(a["note"], empty="Write your comment first.")
     if kind in ("extract", "updateSource"):
         updating = kind == "updateSource"
         if not updating:
@@ -1473,7 +1596,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         evaluate(run, people)
     if kind == "request" and automatic:
         # Every signature checks the source again, so sending the request need not.
-        return a["phase"] + " · " + ", ".join(ask(run, a, actor, at, people))
+        return ", ".join(ask(run, a, actor, at, people))
     if kind in (
         "request",
         "publish",
@@ -1485,9 +1608,9 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
     ):
         if digest(source()) != run["plan"]:
             run.update(sourceChanged=True, readyCheck=None)
-            return "Source changed. Signatures no longer count. Review the source plan."
+            return "Open Plan and update the promises."
     if kind == "request":
-        return a["phase"] + " · " + ", ".join(ask(run, a, actor, at, people))
+        return ", ".join(ask(run, a, actor, at, people))
     if kind == "publish":
         require(run.get("sourceType") != "snapshot", "This plan has no Google Doc.")
         require(run["rows"] and run["editable"], "Save the promises before recording the run.")
@@ -1497,7 +1620,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         return "Saved to the " + run["publication"]["mode"]
     if kind == "decide":
         decide(run, a, people, at, actor, admin=admin)
-        return "Verified signed decisions"
+        return "Every signature is valid"
     if kind == "checkSource":
         return "No change in the Google Doc"
     if kind == "verifyPre":
@@ -1507,9 +1630,11 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         done = run.get("runRecord")
         require(not done, f"{(done or {}).get('actor')} already recorded the run.")
         require(run.get("readyCheck") and run["pre"], "Not ready to run yet.")
-        ref = field(a.get("reference"))
+        ref = field(a.get("reference"), empty="Say which run this was.")
         try:
-            instant = datetime.fromisoformat(field(a.get("finished"), 40))
+            instant = datetime.fromisoformat(
+                field(a.get("finished"), 40, "Enter when the run ended, in UTC.")
+            )
         except ValueError:
             raise policy.RuleError("Enter when the run ended, in UTC.") from None
         require(
@@ -1528,7 +1653,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
     if kind == "deleteEvidence":
         require(p and p.get("record") and p.get("note"), "Choose recorded evidence.")
         on_time(run, p)
-        reason = field(a["reason"])
+        reason = why(a)
         p.update(note="", outcome="")
         p.pop("record", None)
         p.pop("evidenceRequest", None)
@@ -1551,25 +1676,26 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
             "Only the requester may withdraw.",
         )
         p.pop("deleteRequest")
-        return "Deletion withdrawn"
+        return ""
     require(
         not (p and p.get("deletion")),
         f"Someone asked to delete {a.get('id')}. Approve, decline or withdraw that first.",
     )
     if kind == "delete":
-        if p:
-            a = dict(
-                a,
-                role=next(
-                    (n for n in specification(p)["names"] if display_name(people, n) == a["role"]),
-                    a["role"],
-                ),
-            )
-        require(a["role"] in people, "Approve the reviewer’s key in People first.")
-        require(p and a["role"] in specification(p)["names"], "Choose one of the assigned signers.")
-        p["deleteRequest"] = dict(request_id(actor, at), role=a["role"], reason=field(a["reason"]))
+        require(p, "Choose a promise.")
+        names, reason = specification(p)["names"], why(a)
+        if not any(n in people for n in names):
+            # Nobody could ever approve or decline this, so it would stay for good.
+            remember(run, p, reason, at, actor)
+            run["rows"].remove(p)
+            reset(run, changed=())
+            return reason
+        role = next((n for n in names if display_name(people, n) == a.get("role")), None)
+        require(role, "Choose one of this promise’s signers to approve the deletion.")
+        require(role in people, f"{role} has no approved key. Choose another signer.")
+        p["deleteRequest"] = dict(request_id(actor, at), role=role, reason=reason)
         run["readyCheck"] = None
-        return a["reason"]
+        return reason
     require(kind in ("add", "edit"), "Unknown action.")
     pid = p["id"] if kind == "edit" and p else "P" + str(run["nextId"])
     if kind == "edit" and p:
@@ -1590,7 +1716,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         pid,
         a["text"],
         a["phase"],
-        [display_name(people, x.strip()) for x in a["names"].split(",")],
+        [as_listed(people, x) for x in a["names"].split(",") if x.strip()],
         a.get("need"),
         (a.get("clauses") or "").replace(",", " ").split(),
     )
@@ -1606,12 +1732,12 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         )
         if specification(row) == specification(p):
             # The title is a reading aid outside the signed text, so signatures still hold.
-            remember(run, p, field(a["reason"]), at, actor, row)
+            remember(run, p, why(a), at, actor, row)
             p.pop("summary", None)
             if title:
                 p["summary"] = title
-            return field(a["reason"])
-        remember(run, p, field(a["reason"]), at, actor, row)
+            return why(a)
+        remember(run, p, why(a), at, actor, row)
         # Saving an edit always names a signer, so the import note no longer applies.
         run["review"] = [n for n in run["review"] if not n.startswith(pid + " has no signer.")]
         run["rows"][run["rows"].index(p)] = row
@@ -1620,7 +1746,7 @@ def mutate(run, a, actor, at, people, published, *, admin=False, check=None, aut
         run["rows"].append(row)
         run["nextId"] += 1
     reset(run, changed=(pid,))
-    return a.get("reason", "")
+    return a.get("reason") or ""
 
 
 def upgrade(run, published, actor, at):
@@ -1789,7 +1915,7 @@ def current_comments(run):
 def manage_register(run, a, actor, at, people):
     kind = a["kind"]
     unchanged(run, a)
-    detail = dict(reason=field(a["reason"]))
+    detail = dict(reason=why(a))
     if kind == "archive" or kind == "restore":
         require(
             bool(run.get("archived")) == (kind == "restore"),
@@ -1798,10 +1924,15 @@ def manage_register(run, a, actor, at, people):
         run["archived"] = kind == "archive"
     elif kind == "updatePlan":
         require(
-            run.get("sourceType") == "snapshot"
-            and not run.get("runRecord")
-            and not any(p.get("deleteRequest") for p in run["rows"]),
-            "Resolve deletions or use a new experiment.",
+            run.get("sourceType") == "snapshot",
+            "An experiment from a Google Doc takes its text from the Doc and keeps its name. "
+            "For another name, add the Doc again.",
+        )
+        require(not run.get("runRecord"), "The run is recorded. The plan can no longer change.")
+        open_ = [p["id"] for p in run["rows"] if p.get("deleteRequest")]
+        require(
+            not open_,
+            f"Someone asked to delete {', '.join(open_)}. Approve, decline or withdraw that first.",
         )
         source = a.get("source", run["sourceText"])
         field(source, 100000)
@@ -1811,13 +1942,23 @@ def manage_register(run, a, actor, at, people):
             "Change the title or source first.",
         )
         sources = plans.passages(source)
+        moved = plans.moved(run["sourceText"], source)
+        lost = [
+            f"{p['id']} cites {plans.place(c)}, “{run['sources'].get(c, '').strip()[:80]}”"
+            for p in run["rows"]
+            for c in p["clauses"]
+            if moved.get(c, c) not in sources
+        ]
         require(
-            all(c in sources for p in run["rows"] for c in p["clauses"]),
-            "Reassign missing source passages first.",
+            not lost,
+            f"{'. '.join(lost[:3])}. The new text has no such line. "
+            "Change what the promise cites first, or keep the line.",
         )
         detail.update(
             previousTitle=run["title"], previousSource=run["sourceText"], before=snapshots(run)
         )
+        for p in run["rows"]:
+            p["clauses"] = [moved.get(c, c) for c in p["clauses"]]
         run.update(sourceText=source, title=title, plan=digest(source), sources=sources)
         reset(run)
         detail.update(title=title, source=source, after=snapshots(run))
@@ -1826,7 +1967,7 @@ def manage_register(run, a, actor, at, people):
         require(target, "Choose a current comment by sequence number.")
         detail.update(id=target["id"], commentSeq=target["seq"], previousNote=target["reason"])
         if kind == "editComment":
-            detail["note"] = field(a["note"])
+            detail["note"] = field(a["note"], empty="Write your comment first.")
     run.update(revision=run["revision"] + 1, checked=at)
     evaluate(run, people)
     label = {
@@ -1836,7 +1977,80 @@ def manage_register(run, a, actor, at, people):
         "editComment": "Edited comment",
         "deleteComment": "Deleted comment",
     }[kind]
+    label += " · " + detail["id"] if "id" in detail else ""
     event(run, actor, at, kind, label, version=run["version"], **detail)
+
+
+def rename_signer(run, old, new, people):
+    """A corrected name follows its person. Everyone on those promises signs the new wording."""
+    before = snapshots(run)
+    ids = [p["id"] for p in run["rows"] if old in specification(p)["names"]]
+    run["version"] += 1 if ids else 0
+    for p in run["rows"]:
+        if p["id"] not in ids:
+            continue
+        for s in p["signers"]:
+            s["name"] = new if s["name"] == old else s["name"]
+            for key in ("promiseReceipt", "evidenceReceipt"):
+                s.pop(key, None)
+        for key in ("promiseRequest", "evidenceRequest"):
+            p.pop(key, None)
+        if (p.get("deleteRequest") or {}).get("role") == old:
+            p["deleteRequest"]["role"] = new
+    evaluate(run, people)
+    after = snapshots(run)
+    return dict(
+        ids=ids, before={i: before[i] for i in ids}, after={i: after[i] for i in ids}, reason=""
+    )
+
+
+PEOPLE = dict(
+    upload="Added",
+    approveKey="Approved the key of",
+    editPerson="Changed",
+    replaceKey="Replaced the key of",
+    removeKey="Revoked the key of",
+    revokeKey="Revoked the key of",
+    deletePerson="Deleted",
+)
+# What someone tried when a save was refused.
+REFUSED = dict(
+    addPlan="add an experiment",
+    updatePlan="change the plan",
+    updateSource="update from the Google Doc",
+    archive="delete the experiment",
+    restore="restore the experiment",
+    publish="save the promises to the Google Doc",
+    add="add a promise",
+    edit="edit a promise",
+    delete="ask for a deletion",
+    withdrawDelete="withdraw a deletion",
+    decide="sign",
+    request="ask for signatures",
+    result="save evidence",
+    report="save evidence",
+    deleteEvidence="remove evidence",
+    beginPost="record the run",
+    verifyPre="check readiness",
+    verifyPost="check completion",
+    comment="comment",
+    editComment="edit a comment",
+    deleteComment="delete a comment",
+    upload="add a person",
+    approveKey="approve a key",
+    editPerson="change a person",
+    replaceKey="replace a key",
+    removeKey="revoke a key",
+    revokeKey="revoke a key",
+    deletePerson="delete a person",
+)
+
+
+SIGNED_IN = ("MCP", "team browser")
+
+
+def signed_in(via):
+    return f"switched from {via}" if via else "authenticated"
 
 
 class Board:
@@ -1858,6 +2072,7 @@ class Board:
         self.storage = None
         self.allowed_docs = None
         self.link = None  # The address used in Slack messages.
+        self.closing = False  # The server stops. A draft cut short now is not a refusal.
         self._response = threading.local()
         config = root / "storage.json"
         if config.exists():
@@ -2062,8 +2277,8 @@ class Board:
                 actor = field(a.get("operator"), 100)
                 require(actor.isprintable(), "Enter your name on one line.")
                 identity = (
-                    (f"switched from {via}" if via else "authenticated")
-                    if channel in ("MCP", "team browser")
+                    signed_in(via)
+                    if channel in SIGNED_IN
                     else "automatic"
                     if channel == "automatic"
                     else "self-reported"
@@ -2151,6 +2366,14 @@ class Board:
                                 "Administrator enrollment required.",
                             )
                             profile_owner = "enrolled:" + field(a["name"], 100)
+                    if kind == "withdrawDelete" and not admin and channel not in SIGNED_IN:
+                        # A typed name proves nothing, so compare the account as well.
+                        row = lookup(lookup(state["runs"], a["run"])["rows"], a["id"])
+                        req = row.get("deleteRequest") or {}
+                        require(
+                            req.get("account", account) == account,
+                            "Only the requester may withdraw.",
+                        )
                     rid = self._apply(state, a, actor, account, admin, profile_owner, check=check)
                     if kind in REQUESTING:
                         self._request_due(state, a, rid, actor, account)
@@ -2186,7 +2409,7 @@ class Board:
                             at=item["at"],
                             actor=actor,
                             action=kind,
-                            message=kind + " · " + item["name"],
+                            message=PEOPLE.get(kind, kind) + " " + item["name"],
                         )
                     )
                 if kind == "activity":
@@ -2213,44 +2436,73 @@ class Board:
                 return rid
         except Exception as exc:
             _ready.draft = None
-            # Keep failed attempts out of the signed state. Never log untrusted payloads or keys.
+            if self.closing:
+                raise
             with self.transaction(changed=False) as failed:
+                exc.logged = True
                 if key:
                     existing = failed.setdefault("operations", {}).get(key)
                     if existing and existing["fingerprint"] == fingerprint:
                         raise
                     if not existing:
                         failed["operations"][key] = dict(fingerprint=fingerprint, failed=True)
-                name = (
-                    kind
-                    if isinstance(kind, str) and re.fullmatch("[A-Za-z]{1,32}", kind)
-                    else "unknown"
-                )
-                rid = a.get("run")
-                failed.setdefault("activity", []).append(
-                    dict(
-                        actor=actor,
-                        at=timestamp(),
-                        channel=channel,
-                        account=account,
-                        identitySource=identity,
-                        action=name,
-                        run=rid if any(r["id"] == rid for r in failed["runs"]) else None,
-                        message="Rejected · " + name,
-                        failed=True,
-                        administrator=admin,
-                        operationId=operation if key else None,
-                        error=type(exc).__name__,
-                    )
+                self._log_refusal(
+                    failed,
+                    a,
+                    exc,
+                    actor=actor,
+                    channel=channel,
+                    account=account,
+                    identitySource=identity,
+                    administrator=admin,
+                    operationId=operation if key else None,
                 )
             raise
+
+    def refused(self, a, person, channel, exc):
+        """Log what the gateway refused before it reached the register, once."""
+        if not self.closing and not getattr(exc, "logged", False):
+            exc.logged = True
+            with self.transaction(changed=False) as state:
+                self._log_refusal(
+                    state,
+                    a,
+                    exc,
+                    actor=person.name,
+                    channel=channel,
+                    account=person.account,
+                    identitySource=signed_in(person.via),
+                    administrator=a.get("administrator", True) is not False
+                    or channel != "team browser",
+                    operationId=None,
+                )
+
+    def _log_refusal(self, state, a, exc, **context):
+        """Keep failed attempts out of the signed state. Never log untrusted payloads or keys."""
+        kind, rid = a.get("kind"), a.get("run")
+        known = isinstance(kind, str) and re.fullmatch("[A-Za-z]{1,32}", kind)
+        name = kind if known else "unknown"
+        state.setdefault("activity", []).append(
+            dict(
+                **context,
+                at=timestamp(),
+                action=name,
+                run=rid if any(r["id"] == rid for r in state["runs"]) else None,
+                message="Refused · " + REFUSED.get(name, name),
+                # Only our own explanations. Other errors could repeat what was sent.
+                reason=str(exc)[:300] if isinstance(exc, policy.RuleError) else "",
+                failed=True,
+                error=type(exc).__name__,
+            )
+        )
 
     def _request_due(self, state, a, rid, actor, account):
         """Request signatures in the same transaction as the change that made them due."""
         people = roster(state)
         runs = [r for r in state["runs"] if r["id"] == rid]
-        if a["kind"] == "approveKey":
-            name = next(p["name"] for p in state["keys"] if p["keyid"] == a["keyid"])
+        if a["kind"] in ("approveKey", "editPerson"):
+            known = state["keys"] + demo_profiles(state)
+            name = next(p["name"] for p in known if p["keyid"] == a["keyid"])
             runs = [
                 r
                 for r in state["runs"]
@@ -2259,7 +2511,7 @@ class Board:
             ]
         for run in runs:
             evaluate(run, people)
-            for request in due(run, people):
+            for request in due(run, crew(run, people)):
                 request.update(kind="request", run=run["id"], revision=run["revision"], accept=True)
                 self._apply(state, request, actor, account, automatic=True)
 
@@ -2489,15 +2741,16 @@ class Board:
                         for p in r["rows"]
                     )
                 ):
-                    r.update(readyCheck=None, revision=r["revision"] + 1)
-                    event(
-                        r,
-                        actor,
-                        at,
-                        kind,
-                        person["name"] + " · " + person["status"],
-                        key=person,
-                    )
+                    r["revision"] += 1
+                    # A recorded run keeps its signatures, except those of a revoked key.
+                    if not r.get("runRecord") or kind in ("removeKey", "revokeKey"):
+                        r["readyCheck"] = None
+                    message, changed = PEOPLE[kind] + " " + person["name"], {}
+                    if old_name not in (None, person["name"]):
+                        message = f"Changed the name of {old_name} to {person['name']}"
+                        if not r.get("runRecord"):
+                            changed = rename_signer(r, old_name, person["name"], roster(state))
+                    event(r, actor, at, kind, message, key=person, **changed)
         elif kind in ("document", "snapshot"):
             rid = secrets.token_hex(12)
             run = dict(
@@ -2562,7 +2815,7 @@ class Board:
                 actor,
                 at,
                 kind,
-                "Added document · " + run["title"],
+                "Added experiment · " + run["title"],
                 document=run["doc"],
                 **(dict(plan=run["plan"], after=snapshots(run)) if kind == "snapshot" else {}),
             )
@@ -2572,7 +2825,7 @@ class Board:
                 start_revision(run, a, state.setdefault("published", {}), actor, at)
             elif kind == "revise" or a.get("startRevision"):
                 raise policy.RuleError("Only a saved import can start a new revision.")
-            people = roster(state)
+            people = crew(run, roster(state))
             evaluate(run, people)
             if kind == "decide" and "fakeChoice" in a:
                 from .sign import sign
@@ -2610,12 +2863,6 @@ class Board:
                     previousPublication=run.get("publication"),
                     document=run["doc"],
                 )
-            if kind == "withdrawDelete":
-                req = lookup(run["rows"], a["id"]).get("deleteRequest") or {}
-                require(
-                    admin or req.get("account", account) == account,
-                    "Only the requester may withdraw.",
-                )
             reason = (
                 "Collect fresh signatures."
                 if kind == "revise"
@@ -2631,13 +2878,15 @@ class Board:
                     automatic=automatic,
                 )
             )
-            if kind == "delete":
-                lookup(run["rows"], a["id"])["deleteRequest"]["account"] = account
+            asked = next((p for p in run["rows"] if p["id"] == a.get("id")), None)
+            if kind == "delete" and asked:
+                asked["deleteRequest"]["account"] = account
             # One save, one time: in the history, on the promise and in the list of edits.
             run.update(revision=run["revision"] + 1, checked=at)
             evaluate(run, people)
             current = snapshots(run)
             ids = sorted(i for i in prior.keys() | current.keys() if prior.get(i) != current.get(i))
+            about = a.get("id") or ", ".join(current.keys() - prior.keys() if kind == "add" else ())
             restored = kind == "updateSource" and source_history["previousPlan"] == run["plan"]
             if restored and not a.get("redraft"):
                 kind = "restoreSource"
@@ -2646,37 +2895,33 @@ class Board:
                 source_history["source"] = run["sourceText"]
                 ids = sorted(prior.keys() | current.keys())
             label = {
-                "restoreSource": "Verified restored source",
-                "updateSource": "Rewrote promises from the same plan"
+                "restoreSource": "The Google Doc is back as it was",
+                "updateSource": "Wrote the promises again from the same plan"
                 if restored
-                else "Updated from source",
+                else "Updated the promises from the changed plan",
                 "revise": "New register ready for review",
                 "add": "Added promise",
                 "edit": "Edited promise",
-                "delete": "Requested deletion",
-                "withdrawDelete": "Withdrew deletion request",
+                "delete": "Asked to delete" if asked else "Deleted promise",
+                "withdrawDelete": "Withdrew the deletion",
                 "comment": "Commented",
-                "result": "Recorded evidence",
+                "result": "Added evidence"
+                if not (prior.get(a.get("id")) or {}).get("note")
+                else "Changed evidence",
                 "deleteEvidence": "Removed evidence",
-                "extract": "Extracted promises",
-                "decide": "Verified decisions",
-                "beginPost": "Recorded run finished",
+                "extract": "Imported promises",
+                "decide": "Checked the signature",
+                "beginPost": "Recorded the run",
                 "verifyPre": "Checked readiness",
                 "verifyPost": "Checked completion",
-                "request": "Requested signatures",
+                "request": "Asked for signatures",
                 "publish": "Saved promises to Google Docs",
                 "checkSource": "Checked the Google Doc",
             }[kind]
             if run.get("sourceChanged") and kind not in ("comment", "withdrawDelete"):
-                label = "Source changed · stopped " + kind
-                if kind == "checkSource":
-                    label = "The Google Doc changed · signatures paused"
+                label = "The plan changed · signatures no longer count"
             elif kind == "request":
-                what = {
-                    "promise": "plan",
-                    "before": "evidence before the run",
-                    "post": "evidence after the run",
-                }[a["phase"]]
+                what = "promise" if a["phase"] == "promise" else "evidence"
                 # Nobody reviewed an automatic request, so never record an approval for it.
                 if not automatic:
                     event(
@@ -2684,24 +2929,24 @@ class Board:
                         actor,
                         run["checked"],
                         "approval",
-                        "Approved " + what + " for signature requests",
+                        f"Checked the {what} list before asking for signatures",
                         phase=a["phase"],
                         version=run["version"],
                         plan=run["plan"],
                         ids=ids,
                         register=register(run),
                     )
-                label += " for " + what
+                label = f"Asked for {what} signatures"
             event(
                 run,
                 actor,
                 run["checked"],
                 kind,
-                label + " · " + (a.get("id") or run["title"]),
+                label + " · " + (about or run["title"]),
                 automatic=automatic,
                 phase=a.get("phase"),
                 reason=reason,
-                id=a.get("id"),
+                id=about or None,
                 ids=ids,
                 version=run["version"],
                 plan=run["plan"],
@@ -2719,9 +2964,12 @@ class Board:
                 publication=run.get("publication") if kind == "publish" else None,
             )
 
-            # decide and beginPost have just checked the live document. evaluate has
-            # reconstructed and verified every current receipt in this same transaction.
-            if kind in ("decide", "beginPost") and not run.get("sourceChanged"):
+            # decide and beginPost have just checked the live document. A deletion that ended
+            # leaves what was checked before. evaluate has reconstructed and verified every
+            # current receipt in this same transaction.
+            if kind in ("decide", "beginPost", "delete", "withdrawDelete") and not run.get(
+                "sourceChanged"
+            ):
                 if run["pre"] and not run.get("readyCheck") and not run.get("runRecord"):
                     run["readyCheck"] = run["checked"]
                     event(

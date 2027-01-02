@@ -5,6 +5,7 @@ import asyncio
 import csv
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -309,6 +310,10 @@ async def checkpoint(label, page, view, revision=None):
                     )
                 elif requested if kind == "promise" else has_note:
                     expected_pending.add((pid, name, kind))
+            # Whoever has signed also owes the evidence, once it can be recorded.
+            due = spec["phase"] == ("post" if finished else "before") and not has_note
+            if due and (pid, name, "promise") in signed:
+                expected_pending.add((pid, name, "addEvidence"))
             same(
                 s["status"],
                 "approved" if (pid, name, "promise") in signed else "pending",
@@ -597,8 +602,8 @@ async def sign_stage(stage):
                 "get_screen", screen="pending", run=rid, mine=True, limit=100
             )
             same(
-                {(x["id"], x["signer"], x["kind"]) for x in mine["items"]},
-                {(pid, name, kind) for pid in due},
+                {(x["id"], x["signer"]) for x in mine["items"] if x["kind"] == kind},
+                {(pid, name) for pid in due},
                 "personal inbox",
             )
         else:
@@ -776,6 +781,8 @@ async def run():
 
 
 if __name__ == "__main__":
+    # Stopping the runner also stops its server.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--short", action="store_true", help="Use the two-line exercise from page one"
@@ -838,10 +845,13 @@ if __name__ == "__main__":
     step = "Start private practice test"
     try:
         asyncio.run(run())
-    except BaseException:
+    except BaseException as exc:
+        cause = exc
+        while isinstance(cause, BaseExceptionGroup):
+            cause = cause.exceptions[0]
         write(
             "result.json",
             dict(status="FAIL", step=step, last_verified_revision=rev, experiment=rid),
         )
-        print("FAILED at", step, flush=True)
+        print("FAILED at", step, "·", type(cause).__name__, str(cause)[:1000], flush=True)
         raise

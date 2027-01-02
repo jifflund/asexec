@@ -42,6 +42,55 @@ def serve_fixture():
     team.main()
 
 
+async def keeps_what_is_typed(page, rid):
+    """Back, Esc, an ended sign-in and a second window never wipe an open form."""
+    kept = lambda: page.input_value("#reason")  # noqa: E731
+    await page.evaluate("history.back()")
+    await page.locator("#unsaved", has_text="Save or close this first").wait_for()
+    assert await kept() == "Typed at once" and page.url.endswith("?run=" + rid)
+    gone = lambda route: route.fulfill(status=401, body="{}")  # noqa: E731
+    await page.route("**/status", gone)
+    await page.locator("#signedOut", has_text="Your sign-in ended").wait_for()
+    await page.unroute("**/status", gone)
+    other = dict(revision=1, offline=False, name="Fake CTO", imports=[])
+    await page.route("**/status", lambda route: route.fulfill(json=other))
+    await page.locator("#switched", has_text="You are now Fake CTO").wait_for()
+    await page.unroute("**/status")
+    assert await kept() == "Typed at once"
+    asked = []
+    page.once("dialog", lambda d: (asked.append(d.type), asyncio.ensure_future(d.dismiss())))
+    await page.evaluate("setTimeout(() => location.reload())")
+    await page.wait_for_timeout(300)
+    assert asked == ["beforeunload"] and await kept() == "Typed at once"
+    await page.evaluate("$('unsaved').remove()")
+    await page.press("#reason", "Escape")
+    await page.locator("#unsaved", has_text="Press Esc again").wait_for()
+    assert await kept() == "Typed at once"
+    await page.press("#reason", "Escape")
+    await page.locator("dialog[open]").wait_for(state="hidden")
+
+
+async def walks_back(page, url, rid):
+    """The browser's Back and Forward follow the experiment, the list and People."""
+    started = await page.evaluate("performance.timeOrigin")
+    await page.click("#home")
+    await page.click("#people")
+    await page.locator("h1", has_text="People").wait_for()
+    for step, heading in (("back", "Experiments"), ("back", ""), ("forward", "Experiments")):
+        await page.evaluate(f"history.{step}()")
+        place = page.locator("h1", has_text=heading) if heading else page.locator("#nextTask")
+        await place.first.wait_for()
+    await page.click(f'tr[data-id="{rid}"]')
+    await page.wait_for_selector("#nextTask")
+    assert await page.evaluate("performance.timeOrigin") == started
+    # A link to an experiment that is not here says so.
+    await page.goto(f"{url}/?run=unknown")
+    await page.locator("#toast", has_text="opens no experiment").wait_for()
+    assert await page.evaluate("location.search") == ""
+    await page.click(f'tr[data-id="{rid}"]')
+    await page.wait_for_selector("#nextTask")
+
+
 async def arrows(page):
     """Left and right follow the list as it is sorted and filtered, and stop at its ends."""
     listed = "[...main.querySelectorAll('tr[data-id]')].map((tr) => tr.dataset.id)"
@@ -126,6 +175,122 @@ async def own_key(root, browser, url, command, call):
     await context.close()
 
 
+async def signer_left(page, call):
+    """Someone leaves after the run. The page says who can sign, and the run still finishes."""
+
+    async def act(tool, kind, **values):
+        seen = await call("get_experiment", run=run) if run else {"revision": 0}
+        action = dict(values, kind=kind, operationId=uuid.uuid4().hex)
+        if run:
+            action |= dict(run=run, revision=seen["revision"])
+        return await call(tool, action=action)
+
+    async def sign(other=None):
+        """Sign what the blue button asks for, as yourself or from the list for someone else."""
+        await page.click("#nextTask")
+        await page.wait_for_selector("dialog[open]")
+        if other:
+            await page.locator("[data-cover]", has_text=other).click()
+        async with page.expect_response(
+            lambda r: (r.request.post_data_json or {}).get("kind") == "decide"
+        ) as reply:
+            await page.click("#approveOne")
+        assert (await reply.value).ok
+        if await page.evaluate("drawer.open"):
+            await page.click("#close")
+
+    run, left = None, "Fake Partner Representative"
+    promises = [
+        dict(text="Approve it.", phase="approval", names=["Fake CEO"], clauses=["C1"]),
+        dict(text="Read the log.", phase="post", names=[left], clauses=["C2"], need="Log"),
+    ]
+    made = await act(
+        "create_experiment",
+        "snapshot",
+        title="Signer left",
+        source="C1 Approve it.\nC2 Read the log.",
+        promises=promises,
+    )
+    run = made["run"]
+    await page.goto(page.url.split("?")[0] + "?run=" + run)
+    await page.locator("#nextTask", has_text="Sign").wait_for()
+    await sign()
+    await page.locator("#nextTask", has_text="See what’s unsigned").wait_for()
+    await sign(left)
+    await act("verify_experiment", "verifyPre")
+    await act("record_run", "beginPost", reference="Run 1", finished=board.timestamp())
+    person = next(p for p in (await call("list_people"))["people"] if p["name"] == left)
+    gone = {k: person[k] for k in ("name", "title", "keyid", "status", "revision")}
+    gone |= dict(kind="deletePerson", operationId=uuid.uuid4().hex)
+    await call("manage_people", action=gone)
+    await act("submit_evidence", "result", id="P2", outcome="fulfilled", note="Log is complete.")
+    await page.locator(".heading", has_text="An Administrator must sign for " + left).wait_for()
+    assert "Sign for " + left in await page.inner_text("#nextTask")
+    assert "No key" in await page.inner_text('tr[data-id="P2"]')
+    await sign()
+    await page.locator(".heading", has_text="All done").wait_for()
+    # A message about this experiment does not stay up over another one.
+    await page.evaluate("toast('Saved here')")
+    await page.evaluate("openRun(active.id, false)")
+    assert await page.is_visible("#toast")
+    await page.click("#home")
+    assert await page.is_hidden("#toast")
+
+
+async def keeps_up(page, call):
+    """The open page shows every saved change by itself and never loses your place."""
+
+    async def add(title):
+        source = "C1 Approve it.\nC2 Read the log."
+        promises = [
+            dict(text=text, phase="approval", names=["Fake CTO"], clauses=["C1"])
+            for text in ("Approve the first part.", "Approve the second part.")
+        ]
+        action = dict(kind="snapshot", operationId=uuid.uuid4().hex, title=title)
+        action |= dict(source=source, promises=promises)
+        return (await call("create_experiment", action=action))["run"]
+
+    # An import that finishes between two reads of the server still appears.
+    await page.click("#home")
+    await page.route("**/status", lambda route: route.abort())
+    await page.locator("#mode", has_text="Disconnected").wait_for()
+    job = "{id: 'job', title: 'Between two reads', seconds: 1"
+    await page.evaluate(f"noteImports([{job}}}])")
+    run = await add("Between two reads")
+    await page.evaluate(f"noteImports([{job}, run: '{run}'}}])")
+    await page.evaluate(f"syncImports([{job}, run: '{run}'}}])")
+    assert await page.locator(f'tr[data-id="{run}"]').count() == 1
+    await page.unroute("**/status")
+    await page.locator("#refresh", has_text="Auto-sync on").wait_for()
+
+    # A chosen filter or a search leaves the cursor in its field. The list goes on updating.
+    await page.focus("#scope")
+    await page.select_option("#scope", "review")
+    run = await add("While a filter is chosen")
+    await page.locator(f'tr[data-id="{run}"]').wait_for()
+    assert await page.evaluate("[document.activeElement.id, $('scope').value].join()") == (
+        "scope,review"
+    )
+    await page.fill("#search", "while")
+    await page.press("#search", "ArrowLeft")
+    run = await add("While someone searches")
+    await page.locator(f'tr[data-id="{run}"]').wait_for()
+    place = "[document.activeElement.id, $('search').value, $('search').selectionStart].join()"
+    assert await page.evaluate(place) == "search,while,4"
+
+    # The chosen row stays chosen, so a key never acts on another promise.
+    await page.goto(page.url.split("?")[0] + "?run=" + run)
+    row = page.locator('tr[data-id="P2"]')
+    await row.focus()
+    now = await call("get_experiment", run=run)
+    note = dict(kind="comment", run=run, revision=now["revision"], id="P1", note="Seen.")
+    await call("comment", action=note | dict(operationId=uuid.uuid4().hex))
+    await page.wait_for_function("(n) => active.revision > n", arg=now["revision"])
+    assert await page.evaluate("main.querySelector('tr.picked').dataset.id") == "P2"
+    assert await page.evaluate("document.activeElement.dataset.id") == "P2"
+    await page.click("#home")
+
+
 async def placeholder(root, page, call):
     """A slow import shows at once, survives leaving and reloading, and never blocks the page."""
     hold, fail = root / "hold", root / "fail"
@@ -187,8 +352,24 @@ async def placeholder(root, page, call):
     await page.wait_for_selector("#openSigning")
     await page.click("#close")
     await page.click("#home")
-    await page.locator(".import-row", has_text="Third plan").click()
+    # The new try replaced the failed one. One that is given up can be removed for good.
+    await page.locator("tr[data-id]", has_text="Third plan").wait_for()
+    assert not await page.locator(".import-row").count()
+    fail.touch()
+    hold.touch()
+    await add("Given up")
+    hold.unlink()
+    await page.locator(".import-row", has_text="Import failed").click()
+    fail.unlink()
+    # The plan text survives a reload too.
+    await page.reload()
+    await page.click("#retryImport")
+    await page.locator("#docURL").wait_for()
+    assert "Check the alarm" in await page.input_value("#docURL")
+    await page.click("#close")
     await page.click("#removeImport")
+    await page.locator("h1", has_text="Experiments (").wait_for()
+    await page.reload()
     await page.locator("h1", has_text="Experiments (").wait_for()
     assert not await page.locator(".import-row").count()
 
@@ -301,6 +482,15 @@ async def check(root, command, url, account):
                 k: b[k] for k in ("seq", "at", "actor", "channel", "reason")
             }
         assert short[1]["changed"]["P2"]["promise"] == dict(was=row["text"], now=browser_text)
+        # On screen the same change is a sentence, with the old and new text below it.
+        await page.click("#history")
+        entry = page.locator(".event", has_text="Why: " + edits[1]["reason"]).first
+        told = await entry.inner_text()
+        for part in ("Edited promise · P2", edits[1]["actor"], "in the dashboard", browser_text):
+            assert part in told, (part, told)
+        assert row["text"] in told and "UTC" in told and "#" + str(edits[1]["seq"]) in told
+        assert await entry.locator("mark").count()
+        await page.click("#close")
 
         # An MCP edit during typing must not overwrite the draft or accept a stale save.
         await live_row.click()
@@ -403,7 +593,8 @@ async def check(root, command, url, account):
         await page.fill("#reason", "Typed at once")
         await page.wait_for_timeout(500)
         assert await page.input_value("#reason") == "Typed at once"
-        await page.click("#close")
+        await keeps_what_is_typed(page, rid)
+        await walks_back(page, url, rid)
         run = await call("get_experiment", run=rid)
         assert run["pre"] and not run["post"]
         state["revision"] = run["revision"]
@@ -566,6 +757,7 @@ async def check(root, command, url, account):
             assert await page.evaluate("active.rows.every((p) => p.promiseRequest)")
             await page.click("#close")
         await placeholder(root, page, call)
+        await keeps_up(page, call)
         # Exercise the URL-only action through real MCP and watch the open browser.
         source = root / "source.txt"
         text = "C1 Fake CEO signs.\nC2 Check the alarm.\nC3 Report anomalies."
@@ -598,6 +790,7 @@ async def check(root, command, url, account):
         await page.fill("#docName", "linked plan")
         await page.click("#extractPlan")
         await page.locator("#error", has_text="already exists").wait_for()
+        assert await page.evaluate("loadBoard().then(() => imports.every((x) => !x.error))")
         await page.fill("#docName", "Same Doc again")
         await page.click("#extractPlan")
         await page.wait_for_selector("#openSigning")
@@ -624,8 +817,23 @@ async def check(root, command, url, account):
         await page.click("#admin")
         await page.locator("#enroll").wait_for()
         await own_key(root, browser, url, command, call)
-        # Switch to a fake person and back without a code, then sign out.
+        await signer_left(page, call)
+        # Another window of this browser follows a switch, and says why it changed.
         me = (await page.inner_text("#who")).split(" · ")[0]
+        second = await browser.new_page(storage_state=await page.context.storage_state())
+        await second.goto(url)
+        await second.wait_for_selector("#newDoc")
+        await page.click("#who")
+        async with page.expect_navigation():
+            await page.click('[data-person="Fake CTO"]')
+        await second.locator("#toast", has_text="You are now Fake CTO").wait_for()
+        assert (await second.inner_text("#who")).startswith("Fake CTO")
+        await second.close()
+        await page.click("#who")
+        async with page.expect_navigation():
+            await page.click(f'[data-person="{me}"]')
+        await page.wait_for_function("(n) => operator === n", arg=me)
+        # Switch to a fake person and back without a code, then sign out.
         for name in ("Fake CTO", me):
             await page.click("#who")
             await page.wait_for_selector(".switch-people")
