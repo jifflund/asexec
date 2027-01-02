@@ -696,6 +696,50 @@ def test_screens_coverage_and_signed_deletion(gateway):
     assert read("experiments")["total"] == 1
 
 
+def test_agents_get_short_answers(gateway):
+    """An agent cannot read a very long answer. Nothing about who, what or when is left out."""
+    person = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
+    run = gateway.change(person, plan(), "MCP")
+
+    def do(kind, **kw):
+        gateway.change(person, dict(kind=kind, run=run, **stamp(), **kw), "MCP")
+
+    def stamp():
+        revision = gateway.view(person)["runs"][0]["revision"]
+        return dict(revision=revision, operationId=uuid.uuid4().hex)
+
+    def read(name, **kw):
+        return gateway.tool(person, name, dict(run=run, **kw))
+
+    page = dict(offset=0, limit=100)
+    was = read("get_experiment")["rows"][1]["text"]
+    do("edit", id="P2", text="Check the logs twice.", reason="Once is not enough")
+    do("comment", id="P1", note="Seen")
+    full, short = (read("get_history", **page, details=d)["events"] for d in (True, False))
+    assert len(short) == len(full) and len(json.dumps(short)) < len(json.dumps(full)) / 2
+    for a, b in zip(short, full, strict=True):
+        for k in ("seq", "at", "actor", "channel", "identitySource", "kind", "message"):
+            assert a[k] == b[k]
+    edited = next(e for e in short if e["kind"] == "edit")
+    assert edited["changed"] == {"P2": dict(promise=dict(was=was, now="Check the logs twice."))}
+    assert edited["reason"] == "Once is not enough"
+    assert (
+        gateway.tool(person, "get_screen", dict(screen="history", run=run, limit=100))["items"]
+        == short
+    )
+
+    brief, exact = (read("get_experiment", details=d) for d in (False, True))
+    assert "packets" in exact["rows"][0]["signers"][0] and exact["sourceText"]
+    for a, b in zip(brief["rows"], exact["rows"], strict=True):
+        assert {k: v for k, v in a.items() if k != "signers"} == {
+            k: v for k, v in b.items() if k != "signers"
+        }
+        for s, t in zip(a["signers"], b["signers"], strict=True):
+            assert s["mustSign"] == list(t["packets"]) == ["promise"]
+            assert not {"packets", "promiseReceipt"} & s.keys()
+            assert (s["name"], s["status"], s["at"]) == (t["name"], t["status"], t["at"])
+
+
 def test_evidence_removal_and_new_plan(gateway):
     person = gateway.access.verify(gateway.access.grant("Fake CEO")[1])
     run = gateway.change(person, plan(), "MCP")

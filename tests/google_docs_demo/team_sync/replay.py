@@ -162,7 +162,7 @@ def validate_packet(d, pid, name, kind):
 async def history():
     result = []
     while True:
-        part = await read("get_history", run=rid, offset=len(result), limit=100)
+        part = await read("get_history", run=rid, offset=len(result), limit=100, details=True)
         result.extend(part["events"])
         if len(result) == part["total"]:
             return result
@@ -265,7 +265,7 @@ async def checkpoint(label, page, view, revision=None):
     global plan_hash, rev, current
 
     # Read the independent MCP projections and compare them to the dashboard's normal load/save.
-    run = await read("get_experiment", run=rid)
+    run = await read("get_experiment", run=rid, details=True)
     check(run["revision"] > rev, "No new revision")
     if revision is not None:
         same(run["revision"], revision, "save acknowledgement")

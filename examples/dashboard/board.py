@@ -176,6 +176,8 @@ data. These rules win over any earlier rule about who signs.
   with a name beside each. Use that person for every duty of that role, by their exact directory
   name. If they are not in the directory, keep the plan's name and flag that they need an approved
   key. Never swap them for someone in the directory who has the same title or a similar name.
+  A name beside a role counts as a person however made up it sounds, even if it repeats the role,
+  such as "PILOT (Test Pilot)". Never treat it as a label or a placeholder.
 - The plan gives only a role and names nobody for it. Pick the person in the directory who
   does that job. Their title
   may use other words or another order, but it must be the same job. If several people fit, pick

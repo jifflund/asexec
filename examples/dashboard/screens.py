@@ -25,6 +25,58 @@ Screen = Literal[
 ]
 
 
+FACTS = dict(
+    summary="title", text="promise", phase="due", need="proof", clauses="source", outcome="outcome"
+) | dict(note="evidence")
+SHOWN = (
+    *("seq", "at", "actor", "identitySource", "channel", "kind", "message", "reason", "id", "ids"),
+    *("forSigner", "note", "previousNote", "commentSeq", "title", "previousTitle"),
+)
+
+
+def facts(row):
+    row = row or {}
+    found = {label: row.get(k) or None for k, label in FACTS.items()}
+    return found | dict(signers=[s["name"] for s in row.get("signers", [])] or None)
+
+
+def brief_event(e):
+    """Who did what, when, from where and why, and what changed. Agents read many at once."""
+    kept = {k: e[k] for k in SHOWN if e.get(k) not in (None, "", [])}
+    if e["kind"] == "beginPost":
+        kept["runRecord"] = e.get("runRecord")
+    before, after = e.get("before") or {}, e.get("after") or {}
+    changed = {}
+    for pid in dict.fromkeys([*before, *after]):
+        was, now = facts(before.get(pid)), facts(after.get(pid))
+        fields = {k: dict(was=was[k], now=now[k]) for k in was if was[k] != now[k]}
+        if fields:
+            changed[pid] = fields
+    return kept | (dict(changed=changed) if changed else {})
+
+
+def brief_run(run):
+    """Everything about an experiment except the plan text and the exact signed records."""
+    hidden = ("events", "history", "sourceText", "sources", "rows")
+    rows = []
+    for p in run["rows"]:
+        signers = []
+        for s in p["signers"]:
+            short = {
+                k: v
+                for k, v in s.items()
+                if k not in ("packets", "promiseReceipt", "evidenceReceipt")
+            }
+            short["mustSign"] = list(s.get("packets", {}))
+            for kind in ("promise", "evidence"):
+                admin = (s.get(kind + "Receipt") or {}).get("administrator")
+                if admin:
+                    short[kind + "SignedBy"] = f"{admin}, as Administrator"
+            signers.append(short)
+        rows.append({k: v for k, v in p.items() if k != "signers"} | dict(signers=signers))
+    return {k: v for k, v in run.items() if k not in hidden} | dict(rows=rows)
+
+
 def signing_packet(view, actor, run, promise, kind, signer, cover):
     r = lookup(view["runs"], run)
     row = lookup(r["rows"], promise)
@@ -179,6 +231,10 @@ def screen(
                 if (not promise or e.get("id") == promise or promise in (e.get("ids") or []))
                 and (screen != "drafts" or e.get("kind") == "wording")
             ]
+            if screen == "history":
+                rows = [brief_event(e) for e in rows]
+            elif screen == "changes":
+                rows = [{k: v for k, v in e.items() if k != "original"} for e in rows]
         elif screen == "pending":
             result["slackMessages"] = [
                 dict(to=name, text=text)

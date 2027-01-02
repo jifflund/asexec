@@ -286,12 +286,19 @@ async def check(root, command, url, account):
         assert from_browser["revision"] == state["revision"] + 2
         assert from_browser["promise"]["signers"][0]["packets"]["promise"]
         state["revision"] = from_browser["revision"]
-        history = await call("get_history", run=rid)
+        history = await call("get_history", run=rid, details=True)
         edits = [e for e in history["events"] if e["kind"] == "edit"]
         assert [e["channel"] for e in edits] == ["MCP", "team browser"]
         assert edits[0]["account"] != edits[1]["account"]
         assert edits[0]["after"]["P2"]["text"] == edits[1]["before"]["P2"]["text"] == row["text"]
         assert edits[1]["after"]["P2"]["text"] == browser_text
+        # The short form says who, when, from where, why, and only what changed.
+        short = [e for e in (await call("get_history", run=rid))["events"] if e["kind"] == "edit"]
+        for a, b in zip(short, edits, strict=True):
+            assert {k: a[k] for k in ("seq", "at", "actor", "channel", "reason")} == {
+                k: b[k] for k in ("seq", "at", "actor", "channel", "reason")
+            }
+        assert short[1]["changed"]["P2"]["promise"] == dict(was=row["text"], now=browser_text)
 
         # An MCP edit during typing must not overwrite the draft or accept a stale save.
         await live_row.click()
@@ -545,7 +552,7 @@ async def check(root, command, url, account):
         await page.click("#close")
         again = await page.evaluate("active.id")
         assert again != linked
-        saved = await call("get_experiment", run=again)
+        saved = await call("get_experiment", run=again, details=True)
         assert saved["sources"]["C4"] == "C4 Updated from the browser."
         assert (await call("get_experiment", run=linked))["version"] == 2
         # Admin off hides signing for others and is refused by the server too.

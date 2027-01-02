@@ -32,7 +32,7 @@ from .access import Access, https, issue
 from .actions import SCHEMAS
 from .background import ANSWER_SECONDS, SLOW, DocWatcher, Jobs
 from .board import Board, doc_id, lookup, same_request
-from .screens import Screen, screen, signing_packet
+from .screens import Screen, brief_event, brief_run, screen, signing_packet
 from .sign import sign
 
 MAX_BODY = 180000
@@ -355,11 +355,16 @@ class Gateway:
                 run = lookup(view["runs"], params["run"])
                 if name == "get_history":
                     start = params["offset"]
+                    events = run["events"][start : start + params["limit"]]
                     return {
                         "total": len(run["events"]),
-                        "events": run["events"][start : start + params["limit"]],
+                        "events": events
+                        if params.get("details")
+                        else list(map(brief_event, events)),
                     }
                 if name == "get_experiment":
+                    if not params.get("details"):
+                        return brief_run(run)
                     return {k: v for k, v in run.items() if k not in ("events", "history")}
                 p = lookup(run["rows"], params["promise"])
                 return {"promise": p, "revision": run["revision"]}
@@ -453,9 +458,11 @@ class Gateway:
             return await read(ctx, "list_people")
 
         @mcp.tool()
-        async def get_experiment(run: str, ctx: Context) -> dict[str, Any]:
-            """Read all promises, evidence and pending signing packets for an experiment."""
-            return await read(ctx, "get_experiment", run=run)
+        async def get_experiment(run: str, ctx: Context, details: bool = False) -> dict[str, Any]:
+            """Read all promises, evidence, signatures and who must still sign what. To sign use
+            get_signing_packet. details=true adds the plan text, packets and signed receipts.
+            That can be very long."""
+            return await read(ctx, "get_experiment", run=run, details=details)
 
         @mcp.tool()
         async def get_promise(run: str, promise: str, ctx: Context) -> dict[str, Any]:
@@ -464,10 +471,14 @@ class Gateway:
 
         @mcp.tool()
         async def get_history(
-            run: str, ctx: Context, offset: int = 0, limit: int = 25
+            run: str, ctx: Context, offset: int = 0, limit: int = 25, details: bool = False
         ) -> dict[str, Any]:
-            """Audit events in sequence, starting at zero. Maximum 100 per page."""
-            return await read(ctx, "get_history", run=run, offset=offset, limit=limit)
+            """Who did what, when, from where and why, with the old and new text of each change.
+            Entries are in sequence, starting at zero. Maximum 100 per page. details=true gives the
+            exact signed records. Those are long, so read a few at a time."""
+            return await read(
+                ctx, "get_history", run=run, offset=offset, limit=limit, details=details
+            )
 
         @mcp.tool()
         async def get_activity(

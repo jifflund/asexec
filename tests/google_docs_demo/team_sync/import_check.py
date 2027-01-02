@@ -62,7 +62,7 @@ class Flow:
         print("PASS", step, flush=True)
 
     async def run(self):
-        return await self.read("get_experiment", run=self.rid)
+        return await self.read("get_experiment", run=self.rid, details=True)
 
     async def login(self, name):
         context = await self.browser.new_context(viewport={"width": 1540, "height": 980})

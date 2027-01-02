@@ -291,6 +291,10 @@ Read all of it, not a sample.
   date, time and dashboard or MCP. Nothing is extra and nothing is missing.
 - The same is true for each promise's own history, People history and Workspace activity.
 - Count the actions this test took. Every one has its entry, including the refused ones.
+- The short history an agent reads says who, what, when, from where and why, with the old and new
+  text. One page is short enough to read at once.
+- Ask Claude over MCP, in plain words, who changed one promise, when and why, and who added its
+  evidence. Every name, time and reason in the answer matches the database.
 - Every signature verifies with the signer's public key.
 
 ### 18 · Delete and restore the experiment
@@ -350,8 +354,9 @@ The agent must:
 ## Limits
 
 - MCP steps use the real protocol and each person's own code. They follow this script, so they do
-  not show whether an assistant understands a plain request. The mixed run asks Claude one such
-  question, "what do I need to do next?", and checks the answer. The `DEMO` test covers more.
+  not show whether an assistant understands a plain request. Every run asks Claude one such
+  question, who changed what, and the mixed run also asks "what do I need to do next?". Both
+  answers are checked. The `DEMO` test covers more.
 - The Docs are never edited here. `IMPORT --write-doc` tests a Doc that changes.
 - Time on other computers, phones and a shared team server is not tested.
 - The evidence is invented, so this proves the record keeping, not that a real run was safe.
