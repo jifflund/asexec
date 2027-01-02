@@ -1156,10 +1156,15 @@ def test_failed_import_gives_a_reason_and_saves_nothing(tmp_path, monkeypatch):
     with pytest.raises(policy.RuleError, match="Could not read the Google Doc.*Nothing was saved"):
         add(url=LINK)
     monkeypatch.setattr(policy, "ask", fail)
-    error = subprocess.CalledProcessError(1, "claude")
-    with pytest.raises(policy.RuleError, match="could not draft.*Nothing was saved"):
-        add(source="C1 Test.")
-    assert not gateway.view(person)["runs"]
+    for failure, reason in (
+        (subprocess.CalledProcessError(1, "agent"), "could not draft"),
+        (subprocess.CalledProcessError(-15, "agent"), "was interrupted"),
+        (subprocess.TimeoutExpired("agent", 60), "timed out"),
+    ):
+        error = failure
+        with pytest.raises(policy.RuleError, match=reason + ".*Nothing was saved"):
+            add(source="C1 Test.")
+        assert not gateway.view(person)["runs"]
 
 
 def test_any_doc_is_limited_to_this_computer(tmp_path):

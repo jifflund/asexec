@@ -1187,6 +1187,10 @@ def test_directory_in_extraction_and_plan_scoped_names(case, monkeypatch):
     def model(prompt, job, schema):
         if schema is board.DashboardProposal:
             seen.append(job)
+        if schema in (board.DashboardProposal, board.DashboardRevision):
+            inputs = job.get("inputs", job)
+            assert "directory" in inputs
+            assert "source_names_only" not in inputs
         return model_response(prompt, job, schema)
 
     monkeypatch.setattr(policy, "ask", model)

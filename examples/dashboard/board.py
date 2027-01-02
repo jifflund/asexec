@@ -168,6 +168,7 @@ def reviewed_proposal(plan, people=None):
     instructions += "\n" + PROMISE_RULES
     if people is not None:
         # Real people come first, so a fake person is picked only when nobody real fits.
+        inputs.pop("source_names_only", None)
         inputs["directory"] = [
             dict(name=n, titles=p["title"])
             for n, p in sorted(people.items(), key=lambda item: bool(item[1].get("demo")))
@@ -274,10 +275,21 @@ def drafted(plan, people):
 
 def drafting(plan, people):
     with explained(
-        "The agent could not draft the promises. Check that Claude Code or Codex is signed"
-        " in on the gateway computer, then try again."
+        "The agent could not draft the promises. Check the selected agent’s sign-in and"
+        " process on the gateway computer, then try again."
     ):
-        return reviewed_proposal(plan, people)
+        try:
+            return reviewed_proposal(plan, people)
+        except subprocess.TimeoutExpired as exc:
+            raise policy.RuleError(
+                "The drafting agent timed out. Nothing was saved. Try again."
+            ) from exc
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode < 0:
+                raise policy.RuleError(
+                    "The drafting agent was interrupted. Nothing was saved. Try again."
+                ) from exc
+            raise
 
 
 def display_source(plan, people):
