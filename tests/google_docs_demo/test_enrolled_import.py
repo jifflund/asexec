@@ -48,6 +48,10 @@ def test_empty_then_individual_then_team(register, monkeypatch):
             assert "obtain and" in prompt and "outside this directory" in prompt
             inputs = job.get("inputs", job)
             assert inputs["directory"] == expected
+            if len(expected) > 1:
+                assert "cannot confer authority" in prompt
+                assert "Never substitute the person who records" in prompt
+                assert "exception report cannot prove routine compliance" in prompt
             assert set(inputs) == {"plan", "directory"}
             if schema is board.DashboardProposal:
                 answer = model_response(prompt, job, schema)
@@ -169,7 +173,7 @@ def test_all_findings_reach_one_editor_then_three_independent_checks(register, m
 
     def model(prompt, job, schema):
         if schema is board.Questions:
-            assert board.TIMING_RULES not in prompt
+            assert "Check the boundary" not in prompt
         else:
             assert "even if work never restarts" in prompt
             assert "before each" in prompt and "subsequent start" in prompt

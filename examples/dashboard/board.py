@@ -249,7 +249,11 @@ def assign_members(proposal, directory):
         row["actors"] = list(chosen)
 
 
-TIMING_RULES = Path(__file__).with_name("timing.md").read_text()
+def assignment_rules(directory):
+    rules = Path(__file__).with_name("timing.md").read_text()
+    if len(directory) > 1:
+        rules += Path(__file__).with_name("responsibility.md").read_text()
+    return rules
 
 
 DIRECTORY_REVIEW = """
@@ -319,9 +323,9 @@ class Inspection(policy.BaseModel):
     defects: list[Defect]
 
 
-def inspect_proposal(inputs, candidate, directory, prepare):
+def inspect_proposal(inputs, candidate, directory, prepare, rules):
     """Three independent inspections of the same draft, one editor for all findings."""
-    prompt = Path(__file__).with_name("inspect.md").read_text() + TIMING_RULES
+    prompt = Path(__file__).with_name("inspect.md").read_text() + rules
     changes = []
     with ThreadPoolExecutor(3) as pool:
         for attempt in range(3, 51, 3):
@@ -334,7 +338,7 @@ def inspect_proposal(inputs, candidate, directory, prepare):
                 break
             # Even a disputed finding or unchanged edit requires a fresh batch.
             edit = policy.ask(
-                DIRECTORY_REVIEW + TIMING_RULES, dict(job, defects=findings), DirectoryRevision
+                DIRECTORY_REVIEW + rules, dict(job, defects=findings), DirectoryRevision
             )
             revised = reviews.revise(candidate, edit, proposal_type=DashboardProposal)
             assign_members(revised, directory)
@@ -350,7 +354,8 @@ def reviewed_proposal(plan, people=None):
     directory = members(people or {}) if enrolled() else None
     if directory is not None:
         require(directory, "Complete setup with an approved signing key first.")
-        instructions = Path(__file__).with_name("import.md").read_text() + TIMING_RULES
+        rules = assignment_rules(directory)
+        instructions = Path(__file__).with_name("import.md").read_text() + rules
         inputs = dict(
             plan=inputs["plan"],
             directory=[dict(name=n, titles=p["title"]) for n, p in directory.items()],
@@ -438,7 +443,7 @@ plain, an unanswered question needs no further change."""
         return policy.ask(reader, dict(promises=shown), Questions).questions
 
     if directory is not None:
-        result, receipt = inspect_proposal(inputs, proposal, directory, prepare)
+        result, receipt = inspect_proposal(inputs, proposal, directory, prepare, rules)
     else:
         with tempfile.TemporaryDirectory() as tmp:
             result = reviews._loop(
