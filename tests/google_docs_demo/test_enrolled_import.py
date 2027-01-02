@@ -157,61 +157,45 @@ def test_configured_reviewer_does_not_fall_back(register, monkeypatch):
     assert not register.view()["runs"][0]["rows"][0]["note"]
 
 
-def test_disjoint_fixes_all_reach_a_new_batch_of_three(register, monkeypatch):
+def finding(i):
+    return board.Defect(
+        source=f"L{i + 1}", duty=f"draft-promise-{i + 1}", counterexample="Missing proof"
+    )
+
+
+def test_all_findings_reach_one_editor_then_three_independent_checks(register, monkeypatch):
     join(register, "Owner")
     calls = count()
 
     def model(prompt, job, schema):
-        if schema is board.Questions:
-            if job["promises"][0]["why"] == "Corrected reason 0.":
-                return schema(questions=[])
-        if schema is not board.DirectoryRevision:
-            return model_response(prompt, job, schema)
-        i = next(calls)
-        assert job["newcomer_questions"] == (["Which alarm?"] if i < 3 else [])
-        rows = job["candidate"]["promises"]
-        changes = []
-        if i < 3:
-            changes.append(
-                dict(
-                    id=rows[i]["id"],
-                    why=f"Corrected reason {i}.",
-                    actors=["Outsider"],
-                    title=None,
-                    commitment=None,
-                    when=None,
-                    evidence=None,
-                    applies=None,
-                    clauses=None,
-                )
-            )
-        else:
+        if schema is board.Questions and job["promises"][0]["why"] == "Corrected reason 0.":
+            return schema(questions=[])
+        if schema is board.Inspection:
+            i = next(calls)
+            assert "defects" not in job
+            assert job["newcomer_questions"] == (["Which alarm?"] if i < 3 else [])
+            rows = job["candidate"]["promises"]
+            if i < 3:
+                assert len(rows) == 3
+                rows.clear()  # No reviewer can edit a sibling's input.
+                return schema(defects=[finding(i)])
             assert all(r["why"] == f"Corrected reason {j}." for j, r in enumerate(rows))
             assert all(r["actors"] == ["Owner"] for r in rows)
-        return schema(
-            unchanged=not changes,
-            problem="",
-            upsert=changes,
-            remove=[],
-            issues=None,
-            summary=None,
-            contact=None,
-            affected=None,
-            covered_edits=None,
-        )
+            return schema(defects=[])
+        if schema is board.DirectoryRevision:
+            assert sorted(d["source"] for d in job["defects"]) == ["L1", "L2", "L3"]
+            return revision(
+                [
+                    partial(id=row["id"], why=f"Corrected reason {i}.", actors=["Outsider"])
+                    for i, row in enumerate(job["candidate"]["promises"])
+                ]
+            )
+        return model_response(prompt, job, schema)
 
     monkeypatch.setattr(policy, "ask", model)
     run = import_plan(register)
     assert next(calls) == run["agentReview"]["passes"] == 6
-    assert run["agentReview"]["changes"] == [1, 2, 3]
-
-
-def test_conflicting_merge_cannot_delete_half_a_patch():
-    initial = dict(promises=[dict(id="P1", text="First"), dict(id="P2", text="Second")])
-    edit = deepcopy(initial)
-    edit["promises"][0]["text"] = "Changed"
-    merge = dict(promises=[dict(id="P1", text="Both")])
-    assert reviews.combine_proposals(initial, [edit, merge]) == edit
+    assert run["agentReview"]["changes"] == [3]
 
 
 def test_enrollment_cannot_reopen_a_practice_register(register):
@@ -239,21 +223,6 @@ def test_draft_changes_with_membership_and_invalid_citations_are_refused(registe
         import_plan(register)
     assert [len(directory) for directory in seen] == [1, 2]
     assert not register.view()["runs"]
-
-
-def test_unresolved_problem_resets_even_without_edits(tmp_path):
-    calls = count()
-
-    def review(value):
-        return value, next(calls) != 1
-
-    original = dict(promises=[])
-    result = reviews._loop(
-        tmp_path, "proposal", original, review, together=3, combine=reviews.combine_proposals
-    )
-    assert result == original
-    assert next(calls) == 6
-    assert json.loads((tmp_path / "reviews.jsonl").read_text())["passes"] == 6
 
 
 def test_title_fallback_preserves_joint_signers_and_flags_ties():
@@ -393,50 +362,41 @@ def test_departed_signers_name_does_not_transfer_recorded_evidence(register):
     assert not run["rows"][0]["signers"][0]["packets"]
 
 
-def test_parallel_sparse_edits_can_fix_different_parts_of_one_promise():
-    original = dict(promises=[dict(id="P1", text="A", title="B")])
-    first = dict(promises=[dict(id="P1", text="Fixed", title="B")])
-    second = dict(promises=[dict(id="P1", text="A", title="Updated")])
-    conflict = dict(promises=[dict(id="P1", text="Different", title="B"), dict(id="P2")])
-    assert reviews.combine_proposals(original, [first, second, conflict]) == dict(
-        promises=[dict(id="P1", text="Fixed", title="Updated")]
-    )
-    assert original["promises"][0]["text"] == "A"
-
-
-def test_parallel_delete_and_duplicate_insertion_are_atomic():
-    original = dict(promises=[dict(id="P1")])
-    inserted = dict(promises=[dict(id="P1"), dict(id="P2", title="A")])
-    other = dict(promises=[dict(id="P2", title="B")])
-    removed = dict(promises=[])
-    assert reviews.combine_proposals(original, [inserted, other]) == inserted
-    assert reviews.combine_proposals(original, [removed, removed]) == removed
-
-
-def test_reviewer_cannot_hide_an_invalid_edit_behind_unchanged(register, monkeypatch):
+@pytest.mark.parametrize("dissent", [0, 1, 2])
+def test_one_dissent_requires_three_fresh_checks_even_if_editor_disagrees(
+    register, monkeypatch, dissent
+):
     join(register, "Owner")
     calls = count()
 
     def model(prompt, job, schema):
-        if schema is board.DirectoryRevision and next(calls) == 0:
+        if schema is board.Inspection:
+            return schema(defects=[finding(0)] if next(calls) == dissent else [])
+        if schema is board.DirectoryRevision:
+            assert len(job["defects"]) == 1
             return revision([partial(actors=["Outsider"])], unchanged=True, problem="")
         return model_response(prompt, job, schema)
 
     monkeypatch.setattr(policy, "ask", model)
     run = import_plan(register)
     assert next(calls) == run["agentReview"]["passes"] == 6
+    assert not run["agentReview"]["changes"]
     assert run["rows"][0]["signers"][0]["name"] == "Owner"
 
 
-def test_disagreement_on_one_existing_row_keeps_unrelated_corrections():
-    initial = dict(promises=[dict(id="P1", text="A"), dict(id="P2", text="B")], issues=[])
-    edit = deepcopy(initial)
-    edit["promises"][0]["text"] = "First fix"
-    edit["issues"] = ["First issue"]
-    conflict = deepcopy(initial)
-    conflict["promises"][0]["text"] = "Other wording"
-    conflict["promises"][1]["text"] = "Unrelated fix"
-    conflict["issues"] = ["Different issue"]
-    result = reviews.combine_proposals(initial, [edit, conflict])
-    assert [r["text"] for r in result["promises"]] == ["First fix", "Unrelated fix"]
-    assert result["issues"] == edit["issues"]
+def test_no_partial_save_if_checks_never_converge(register, monkeypatch):
+    join(register, "Owner")
+    calls = count()
+
+    def model(prompt, job, schema):
+        if schema is board.Inspection:
+            return schema(defects=[finding(1)] if next(calls) % 3 == 1 else [])
+        if schema is board.DirectoryRevision:
+            return revision([], unchanged=True, problem="")
+        return model_response(prompt, job, schema)
+
+    monkeypatch.setattr(policy, "ask", model)
+    with pytest.raises(reviews.ReviewFailed, match="48 reviews"):
+        import_plan(register)
+    assert not register.view()["runs"]
+    assert next(calls) == 48

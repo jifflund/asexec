@@ -266,7 +266,11 @@ Check every source duty in both directions. Report each breach, with ID and line
   role in the words. Distinguish internal accountability from who must perform the
   source duty. Check all joint responsibilities and flag uncertainty in issues.
 * Someone could follow these words and miss a duty, or satisfy the stated proof
-  despite failing the required check. State the concrete counterexample. Allow
+  despite failing the required check. Test the proof on its own. Check for each
+  required passing result, a trigger linked to the response time, proof throughout
+  continuous work and acceptance before any required resumption. A later report
+  cannot replace a prerequisite. Avoid copying a long checklist into the proof.
+  Split independently testable outcomes if the proof cannot stay short. Allow
   the result itself as proof when no particular artifact is required. A conditional
   branch needs the trigger and negative case. Never demand unspecified details.
 * The phase is wrong. Approval means assent alone with By approval. Before launch
@@ -279,17 +283,60 @@ Check every source duty in both directions. Report each breach, with ID and line
   clarity for a newcomer, including their questions. Do not require extra facts
   missing from the source. Plain accurate wording can match the original exactly.
 
-For each breach, give the source, offending text or gap and concrete impact in
-problem. Fix all demonstrable defects. A different phrasing of the same meaning
+In problem, give one concise counterexample per defect with ID and line. Group
+repeated defects. Fix all demonstrable defects. A different phrasing of the same meaning
 is never a defect. Preserve the other fields exactly. Do not introduce additional
 requirements to solve a perceived gap. Retain well-founded uncertainties.
 In upsert use the original draft ID and only the complete values of changed fields,
 null for all others. For additions use the next unused draft ID and all fields.
 For mergers retain the lower ID and the combined citations, remove the redundant
-ID. For changed metadata supply the full replacement. Use null if unchanged.
+ID. For changed metadata supply the full replacement. Leave issues unchanged
+unless a factual gap remains after the edits. Use null for unchanged fields.
 If no breach is found use unchanged=true, problem="", empty upsert and remove,
 and null metadata. Never approve or sign for the user.
+
+Reconcile all the independent test failures in defects. Trace each to the source, compare
+related promises, then provide one coherent minimal correction. Preserve every fact the current
+version gets right. A signer reports observations here. Distinguish that report from any
+required document's actual contents. Never require adding extra fields to the document itself.
+Only fix true discrepancies. Retest that each correction prevents the concrete counterexample
+and creates no new one. Reconcile disagreements against the original wording of the plan.
 """
+
+
+class Defect(policy.BaseModel):
+    model_config = policy.ConfigDict(extra="forbid", strict=True)
+    source: str
+    duty: str
+    counterexample: str
+
+
+class Inspection(policy.BaseModel):
+    model_config = policy.ConfigDict(extra="forbid", strict=True)
+    defects: list[Defect]
+
+
+def inspect_proposal(inputs, candidate, directory, prepare):
+    """Three independent inspections of the same draft, one editor for all findings."""
+    prompt = Path(__file__).with_name("inspect.md").read_text()
+    changes = []
+    with ThreadPoolExecutor(3) as pool:
+        for attempt in range(3, 51, 3):
+            job = dict(inputs=inputs, candidate=candidate, newcomer_questions=prepare(candidate))
+            checks = [pool.submit(policy.ask, prompt, deepcopy(job), Inspection) for _ in range(3)]
+            findings = [d.model_dump() for check in checks for d in check.result().defects]
+            if not findings:
+                return candidate, dict(step="proposal", passes=attempt, changes=changes)
+            if attempt == 48:
+                break
+            # Even a disputed finding or unchanged edit requires a fresh batch.
+            edit = policy.ask(DIRECTORY_REVIEW, dict(job, defects=findings), DirectoryRevision)
+            revised = reviews.revise(candidate, edit, proposal_type=DashboardProposal)
+            assign_members(revised, directory)
+            if revised != candidate:
+                changes.append(attempt)
+            candidate = revised
+    raise reviews.ReviewFailed("Proposal did not stabilize in 48 reviews. No draft was saved.")
 
 
 def reviewed_proposal(plan, people=None):
@@ -342,11 +389,8 @@ and sign, so a sensible pick is better than a blank.
         assign_members(proposal, directory)
     # One independent blind read per draft, before the three isolated source reviewers.
     reader = READER
-    schema = DashboardRevision
     if directory is not None:
         reader = Path(__file__).with_name("assignment_reader.md").read_text()
-        schema = DirectoryRevision
-        review_prompt = DIRECTORY_REVIEW
     else:
         review_prompt = (
             reviews.PROPOSAL
@@ -378,30 +422,24 @@ plain, an unanswered question needs no further change."""
         verdict = policy.ask(
             review_prompt,
             dict(inputs=inputs, candidate=current, newcomer_questions=questions),
-            schema,
+            DashboardRevision,
         )
         revised = reviews.revise(current, verdict, proposal_type=DashboardProposal)
         clean = verdict.unchanged and not verdict.problem.strip() and revised == current
-        if directory is not None:
-            # Repairing an ineligible assignment must never turn a dirty review into a pass.
-            assign_members(revised, directory)
         return revised, clean
 
     def prepare(current):
         shown = [{k: v for k, v in row.items() if k != "clauses"} for row in current["promises"]]
         return policy.ask(reader, dict(promises=shown), Questions).questions
 
-    with tempfile.TemporaryDirectory() as tmp:
-        result = reviews._loop(
-            Path(tmp),
-            "proposal",
-            proposal,
-            review,
-            prepare=prepare,
-            together=3,
-            combine=reviews.combine_proposals if directory is not None else None,
-        )
-        receipt = json.loads((Path(tmp) / "reviews.jsonl").read_text())
+    if directory is not None:
+        result, receipt = inspect_proposal(inputs, proposal, directory, prepare)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = reviews._loop(
+                Path(tmp), "proposal", proposal, review, prepare=prepare, together=3
+            )
+            receipt = json.loads((Path(tmp) / "reviews.jsonl").read_text())
     for row in result["promises"]:
         row["commitment"] = worded(row)
     result = numbered(result)

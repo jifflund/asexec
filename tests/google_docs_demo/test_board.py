@@ -52,6 +52,8 @@ def model_response(prompt, job, schema):
         # The reader must judge the wording alone.
         assert set(job) == {"promises"} and not any("clauses" in p for p in job["promises"])
         return schema(questions=["Which alarm?"])
+    if schema is board.Inspection:
+        return schema(defects=[])
     if schema is board.EvidenceGaps:
         return schema(missing=[])
     assert job["newcomer_questions"] == ["Which alarm?"]

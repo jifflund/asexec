@@ -61,3 +61,17 @@ An uneventful run never excuses the unconditional part. Keep explicit record ret
 as an action when it is itself a duty. If the plan leaves the performer unnamed,
 distinguish the assigned member's responsibility to check from the original duty.
 Never give a role additional powers or duties to make an assignment easier.
+
+## Last pass before handing the draft to the reader
+
+Test each proof on its own. If two kinds of trial must pass, the proof must show
+both passed. For an immediate response, link each trigger to the response and
+their timing. "Verified" alone cannot show this. For a continuous duty, include
+what happened throughout the run. A startup check proves only the starting state.
+A handover required before each restart must be accepted before resuming, even
+between runs. Keep these distinctions only where the cited text requires them.
+
+Prefer one short proof phrase. Split long checklists by independently testable
+outcome, deadline or responsible party. Do not copy the checklist into the proof.
+Name the result that proves each required check. Keep inseparable lists intact.
+Keep issues brief and combine repeated assignment uncertainties for the same role.
