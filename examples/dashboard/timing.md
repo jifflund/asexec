@@ -18,3 +18,19 @@ signer can show its result.
 - For a conditional duty, test both a trigger with no subsequent start and a
   start without a trigger. Do not excuse a record still owed or add a check
   the source does not require. Do not duplicate the same event and proof.
+
+## Check that the signer can actually submit the proof
+
+Before launch closes when a completed run is recorded. After run opens only
+then. No automatic reopening occurs. Never assume the user can report an
+event before the run under After run. If work never starts, any proof owed
+for events so far must be possible under Before launch. Never invent a run.
+For later starts within an ongoing run, require checks before each continuation
+in the action itself, and cover those actual checks in the later evidence.
+
+Test each trigger on its own, including one condition without the others.
+"No change" cannot excuse another trigger. A no-event answer must rule out
+every applicable trigger. Where speed of response matters, ask for the timing
+of both the trigger and the response, paired for each occurrence. Repeating
+"immediately" leaves the timing unproven. Ask for the timing in the signer's
+report if the source requires no additional record. Do not invent time limits.
